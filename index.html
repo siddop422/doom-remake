@@ -74,7 +74,9 @@
  const probe=document.createElement('canvas'), gl=probe.getContext('webgl2',{antialias:false,powerPreference:'high-performance'});
  $('backend-status').textContent=gl?'WEBGL 2 AVAILABLE':'WEBGL 2 NOT AVAILABLE';
  if(!gl){statusText.textContent='WEBGL2 NOT SUPPORTED';statusLight.classList.add('offline')}
- const markFilesLoaded = files => { if(files && files.length){welcome.hidden=true;statusText.textContent='FILES SELECTED · '+Array.from(files).slice(0,2).map(f=>f.name).join(' + ');statusLight.classList.add('active')} };\n fileInput.addEventListener('change',()=>markFilesLoaded(fileInput.files));\n document.addEventListener('drop',event=>markFilesLoaded(event.dataTransfer && event.dataTransfer.files));
+ const markFilesLoaded = files => { if(files && files.length){welcome.hidden=true;statusText.textContent='FILES SELECTED · '+Array.from(files).slice(0,2).map(f=>f.name).join(' + ');statusLight.classList.add('active')} };
+ fileInput.addEventListener('change',()=>markFilesLoaded(fileInput.files));
+ document.addEventListener('drop',event=>markFilesLoaded(event.dataTransfer && event.dataTransfer.files));
  const menu=$('control-menu'),openMenu=()=>{menu.hidden=false;menu.classList.add('open');$('menu-button').setAttribute('aria-expanded','true')},closeMenu=()=>{menu.classList.remove('open');menu.hidden=true;$('menu-button').setAttribute('aria-expanded','false')};
  $('menu-button').addEventListener('click',openMenu);$('close-menu').addEventListener('click',closeMenu);menu.addEventListener('click',e=>{if(e.target===menu)closeMenu()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});
  window.addEventListener('load',()=>{if(typeof window.init==='function')window.init();else{statusText.textContent='EMULATOR CORE FAILED TO START';statusLight.classList.add('offline')}});
