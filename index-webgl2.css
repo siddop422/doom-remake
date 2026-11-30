@@ -693,3 +693,7 @@ body[data-output="1280"]{--output-w:min(1280px,92vw,calc(70vh * 4 / 3));--output
 }
 
 @media(max-width:760px){#touch-controls{position:fixed;inset:0;display:block;z-index:4;pointer-events:none;touch-action:none}}
+
+.backend-control label{font-size:9px;letter-spacing:1.3px;color:var(--psx-muted);font-weight:700}
+.backend-control select{height:27px;padding:0 8px;background:#151d2b;border:1px solid #354157;border-radius:5px;color:#69cfd1;font-size:10px;font-weight:700}
+@media(max-width:760px){.backend-control label{font-size:7px}.backend-control select{height:26px;max-width:112px;font-size:8px;padding:0 5px}}
