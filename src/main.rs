@@ -196,7 +196,7 @@ fn create_audio_output() -> Option<(cpal::Stream, Sender<[i16; 2]>)> {
     let device = cpal::default_host().default_output_device()?;
     let config = cpal::StreamConfig {
         channels: 2,
-        sample_rate: cpal::SampleRate(AUDIO_RATE),
+        sample_rate: AUDIO_RATE,
         buffer_size: cpal::BufferSize::Default,
     };
     let (sender, receiver) = channel::bounded::<[i16; 2]>(8192);
@@ -501,7 +501,7 @@ impl SIDDPSX {
 
     fn update_frame(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.worker.frame_rx.try_recv() {
-            let image = ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
+            let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
             if let Some(texture) = &mut self.texture {
                 texture.set(image, TextureOptions::NEAREST);
             } else {
