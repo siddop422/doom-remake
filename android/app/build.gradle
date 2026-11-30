@@ -17,6 +17,7 @@ tasks.register('copyWebAssets', Copy) {
     from(rootProject.projectDir.parentFile) {
         include 'index.html'
         include 'index-webgl2.js'
+        include 'index-webgpu.js'
         include 'index-webgl2.css'
         include 'manifest.webmanifest'
         include 'icon.svg'
