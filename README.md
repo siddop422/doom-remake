@@ -19,7 +19,8 @@ The BIOS and commercial game files are not included.
 
 ## Performance and stability updates
 
-- The emulation worker now uses monotonic frame pacing instead of blocking on the audio queue; audio chunks are delivered non-blockingly, and emulated hardware events are never skipped to improve reported FPS.
+- The emulation worker uses monotonic 60 Hz frame pacing instead of blocking on the audio queue; audio chunks are delivered non-blockingly, and emulated hardware events are never skipped to improve reported FPS.
+- The audio callback now preserves partially consumed frame chunks across device callbacks, preventing the tail of a 735-sample chunk from being discarded when the device requests smaller buffers.
 - CD-ROM sector reads now detect end-of-image and invalid seek positions and return a drive error rather than indexing outside the image buffer.
 - Memory-card sector access validates the requested sector before reading or writing fixed-size storage.
 - Unknown CD-ROM command codes use the controller's invalid-command error response instead of an unimplemented panic.

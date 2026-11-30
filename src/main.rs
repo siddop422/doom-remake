@@ -208,7 +208,7 @@ fn emulation_thread(
             // audio device is available. This avoids using queue backpressure
             // as an accidental synchronizer. Emulated hardware events are
             // never skipped; only wall-clock waiting is adjusted.
-            next_frame_deadline += Duration::from_micros(16_683);
+            next_frame_deadline += Duration::from_micros(16_667);
             let now = Instant::now();
             if next_frame_deadline > now {
                 thread::sleep(next_frame_deadline - now);
@@ -246,6 +246,42 @@ fn emulation_thread(
     }
 }
 
+struct AudioChunkReader {
+    receiver: Receiver<Vec<[i16; 2]>>,
+    current_chunk: Option<Vec<[i16; 2]>>,
+    cursor: usize,
+}
+
+impl AudioChunkReader {
+    fn new(receiver: Receiver<Vec<[i16; 2]>>) -> Self {
+        Self {
+            receiver,
+            current_chunk: None,
+            cursor: 0,
+        }
+    }
+
+    fn fill(&mut self, output: &mut [i16]) {
+        for frame in output.chunks_exact_mut(2) {
+            if self.cursor >= self.current_chunk.as_ref().map_or(0, Vec::len) {
+                self.current_chunk = self.receiver.try_recv().ok();
+                self.cursor = 0;
+            }
+
+            let sample = match self.current_chunk.as_ref() {
+                Some(samples) if self.cursor < samples.len() => {
+                    let sample = samples[self.cursor];
+                    self.cursor += 1;
+                    sample
+                }
+                _ => [0, 0],
+            };
+            frame[0] = sample[0];
+            frame[1] = sample[1];
+        }
+    }
+}
+
 fn create_audio_output() -> Option<(cpal::Stream, Sender<Vec<[i16; 2]>>)> {
     let device = cpal::default_host().default_output_device()?;
     let config = cpal::StreamConfig {
@@ -254,29 +290,14 @@ fn create_audio_output() -> Option<(cpal::Stream, Sender<Vec<[i16; 2]>>)> {
         buffer_size: cpal::BufferSize::Default,
     };
     let (sender, receiver) = channel::bounded::<Vec<[i16; 2]>>(4);
+    // Keep partially consumed frame chunks between device callbacks. A
+    // callback commonly requests fewer than 735 samples, so its cursor must
+    // survive after the closure invocation returns.
+    let mut audio_reader = AudioChunkReader::new(receiver);
     let stream = device
         .build_output_stream(
             &config,
-            move |output: &mut [i16], _| {
-                let mut current_chunk: Option<Vec<[i16; 2]>> = None;
-                let mut cursor = 0usize;
-                for frame in output.chunks_exact_mut(2) {
-                    if cursor >= current_chunk.as_ref().map_or(0, Vec::len) {
-                        current_chunk = receiver.try_recv().ok();
-                        cursor = 0;
-                    }
-                    let sample = match current_chunk.as_ref() {
-                        Some(samples) if cursor < samples.len() => {
-                            let sample = samples[cursor];
-                            cursor += 1;
-                            sample
-                        }
-                        _ => [0, 0],
-                    };
-                    frame[0] = sample[0];
-                    frame[1] = sample[1];
-                }
-            },
+            move |output: &mut [i16], _| audio_reader.fill(output),
             |error| eprintln!("Audio output error: {error}"),
             None,
         )
@@ -826,3 +847,32 @@ fn main() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(SIDDPSX::new(cc)))),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_reader_preserves_partial_chunk_between_callbacks() {
+        let (sender, receiver) = channel::bounded(4);
+        let samples: Vec<[i16; 2]> = (0..735)
+            .map(|sample| [sample as i16, -(sample as i16)])
+            .collect();
+        sender.send(samples).expect("audio channel accepts test chunk");
+
+        let mut reader = AudioChunkReader::new(receiver);
+        let mut first = [0i16; 512];
+        let mut second = [0i16; 512];
+        let mut third = [0i16; 512];
+
+        reader.fill(&mut first);
+        reader.fill(&mut second);
+        reader.fill(&mut third);
+
+        assert_eq!(&first[..4], &[0, 0, 1, -1]);
+        assert_eq!(&second[..4], &[256, -256, 257, -257]);
+        assert_eq!(&third[..4], &[512, -512, 513, -513]);
+        assert!(third[446..].iter().all(|sample| *sample == 0));
+    }
+}
+

@@ -4,6 +4,7 @@
 
 - Pace NTSC frame execution with a monotonic clock, independent of audio-device availability.
 - Make audio chunk submission non-blocking so a full output queue cannot stall the emulation worker.
+- Preserve partially consumed audio chunks across CPAL callbacks so smaller device buffers do not discard samples.
 - Return a CD-ROM drive error for out-of-range sector reads and guard CD header reads after invalid seeks.
 - Prevent out-of-bounds memory-card sector reads and writes.
 - Route unknown CD-ROM command codes through the normal invalid-command response.
