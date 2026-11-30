@@ -19,6 +19,12 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish Windows app
         run: dotnet publish desktop/PSXLauncher.csproj -c Release -r win-x64 --self-contained false -o publish/win
+      - name: Strip unused symbols and documentation
+        shell: pwsh
+        run: |
+          Remove-Item publish/win/*.xml -ErrorAction SilentlyContinue
+          Remove-Item publish/win/*.pdb -ErrorAction SilentlyContinue
+          Remove-Item publish/win/Microsoft.Web.WebView2.Wpf.dll -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         with:
           name: SiddPSX-Windows-x64
