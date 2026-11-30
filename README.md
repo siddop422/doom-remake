@@ -1,57 +1,43 @@
 # SIDD PSX
 
-A compact PlayStation emulator frontend for Windows, Android and modern browsers. The emulator engine is eNGE, an open-source JavaScript PS1 emulator by Rene Kootstra (MIT). The frontend, branding, settings layout and packaging project are made by Sidd with the help of ChatGPT.
+Compact PlayStation emulator frontend for browsers, Android and Windows. The emulation engine is eNGE by Rene Kootstra (MIT). The frontend and integration are made by Sidd with the help of ChatGPT.
 
-> Compatibility is not universal. eNGE is an actively developed emulator and individual games may have glitches or may not boot. Check the upstream compatibility notes before assuming a title works.
+## Windows — no separate runtime installer
 
-## Run in a browser
+Download the standalone `SiddPSX.exe` from the repository's GitHub Actions artifact. The EXE contains the entire web frontend and both graphics backends as an embedded resource, extracts the HTML into your local AppData folder, and opens it in the browser already installed on Windows. It does **not** require a separate .NET Desktop Runtime or WebView2 Runtime installation. Windows' installed browser is used for the WebGL/WebGPU graphics engine.
 
-Open index.html in a modern browser with WebGL 2 support. For the installable offline PWA, publish this repository on a static HTTPS host and install it from the browser. The web app files are below the 2 MB source-size target; this excludes the browser itself, operating-system WebView runtime, BIOS files and game images.
+The native EXE itself is kept below 2 MB. The Windows build is a portable single EXE, not a setup program.
 
-## Load your files
+## Android
 
-- Choose a PlayStation BIOS image you legally dumped from your own console (commonly a 512 KiB BIOS file).
-- Choose your own PS1 disc image: CUE/BIN, ISO, IMG, or a supported PS-EXE homebrew executable.
-- For multi-track discs, select the CUE file together with its BIN tracks.
-- No commercial game images or Sony BIOS are included.
+The `android/` project builds a debug APK through GitHub Actions. It uses Android's built-in WebView and has no separate .NET/WebView2 dependency.
 
-This build does not promise support for every disc/container format. CHD/PBP support is not claimed.
+## Web
+
+Open `index.html` in a modern browser with WebGL 2 support, or host it on HTTPS to install it as a PWA.
+
+## BIOS and game files
+
+Bring your own PlayStation BIOS dumped from a console you own and your own game images. Supported input includes CUE/BIN, ISO, IMG and supported PS-EXE homebrew executables. Multi-track discs should be loaded with their CUE and BIN tracks. No BIOS or commercial game images are included. Compatibility is not universal; consult the upstream eNGE compatibility notes.
 
 ## Features
 
-- JavaScript PS1 emulation engine with WebGL 2 and optional experimental WebGPU rendering. WebGL 2 is the recommended compatibility backend.
-- Keyboard, gamepad and mobile touch controls.
-- Save states and two virtual memory cards.
-- Q1/Q2/Q4 render quality, texture and sprite filtering, FMV/screen filters, TV effect and ambilight options.
-- Output window sizing while keeping the original 4:3 display ratio.
-- Local-file workflow; game and BIOS files are not uploaded by this frontend.
-- PWA service-worker cache for the static app shell when hosted over HTTPS.
+- PS1 CPU, GPU, GTE, CD-ROM and sound emulation provided by eNGE.
+- WebGL 2 backend and optional experimental WebGPU backend.
+- Q1/Q2/Q4 quality, texture/sprite/FMVs filters and TV effect.
+- Keyboard, gamepad and mobile virtual controls.
+- Save states and two memory cards.
+- Window/display size settings and 4:3 output.
 
 ## Controls
 
-Arrows = D-pad / left stick; D = Circle; X = Cross; S = Square; E = Triangle; R = R1; T = R2; W = L1; Q = L2; Enter = Start; Space = Select; I/J/K/L = right stick. Connected gamepads are also supported. Touch controls appear on mobile.
+Arrow keys = D-pad / left stick; D = Circle; X = Cross; S = Square; E = Triangle; R = R1; T = R2; W = L1; Q = L2; Enter = Start; Space = Select; I/J/K/L = right stick. Gamepads and mobile touch controls are supported.
 
-## Windows EXE
-
-The desktop/ project builds a small Windows WebView2 launcher. Build it with .NET 8:
-
-    dotnet publish desktop/PSXLauncher.csproj -c Release -r win-x64 --self-contained false -o publish/win
-
-The target PC needs the .NET 8 Desktop Runtime and Microsoft Edge WebView2 Runtime. The published folder includes the EXE and the local web files it loads.
-
-## Android APK
-
-The android/ project is a lightweight Android WebView wrapper. GitHub Actions builds an installable debug APK on each push; download it from the workflow's Artifacts section.
-
-## 2 MB target
-
-The web app payload is below 2 MB. A compiled Windows application or Android APK also contains platform-specific wrapper/runtime pieces, so their final package size is not the same as the web payload.
-
-## Credits and licenses
+## Credits and licensing
 
 - Sidd — project direction, branding and frontend integration.
 - ChatGPT (OpenAI) — development assistance.
-- Rene Kootstra / eNGE — PlayStation emulation engine, MIT license. See LICENSE-ENGE.txt and the upstream project at https://github.com/kootstra-rene/enge-js.
-- PlayStation is a trademark of Sony Interactive Entertainment. This project is unofficial and is not affiliated with or endorsed by Sony.
+- Rene Kootstra / eNGE — PS1 emulation engine, MIT license; see `LICENSE-ENGE.txt` and https://github.com/kootstra-rene/enge-js.
+- PlayStation is a trademark of Sony Interactive Entertainment. This is an unofficial project and is not affiliated with Sony.
 
-No copyrighted BIOS, game discs, or Sony assets are distributed.
+No copyrighted BIOS, discs or Sony assets are distributed.
