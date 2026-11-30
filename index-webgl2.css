@@ -691,3 +691,5 @@ body[data-output="1280"]{--output-w:min(1280px,92vw,calc(70vh * 4 / 3));--output
  .bottom-note{display:none}.credit-mini{font-size:8px}.menu-columns{grid-template-columns:1fr}
  .control-menu-panel{max-height:91vh;padding:13px}.menu-footer{font-size:7px}
 }
+
+@media(max-width:760px){#touch-controls{position:fixed;inset:0;display:block;z-index:4;pointer-events:none;touch-action:none}}
