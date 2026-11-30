@@ -1,0 +1,708 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use crossbeam::channel::{self, Receiver, Sender};
+use eframe::egui::{self, Color32, TextureHandle, TextureOptions};
+use gilrs::{Axis as PadAxis, Button as PadButton, EventType, Gilrs};
+use starpsx_core::{Media, PSXBuilder, System};
+
+const BIOS_SIZE: usize = 0x80000;
+const CARD_SIZE: usize = 0x20000;
+const AUDIO_RATE: u32 = 44_100;
+
+#[derive(Clone)]
+struct FramePacket {
+    size: [usize; 2],
+    rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct PadState {
+    buttons: u16,
+    analog: bool,
+    left: (u8, u8),
+    right: (u8, u8),
+}
+
+impl Default for PadState {
+    fn default() -> Self {
+        Self {
+            buttons: 0xFFFF,
+            analog: false,
+            left: (0x80, 0x80),
+            right: (0x80, 0x80),
+        }
+    }
+}
+
+enum WorkerCommand {
+    Start(System),
+    Stop,
+    Shutdown,
+}
+
+struct Worker {
+    command_tx: Sender<WorkerCommand>,
+    frame_rx: Receiver<FramePacket>,
+    pad: Arc<Mutex<PadState>>,
+    paused: Arc<AtomicBool>,
+    full_speed: Arc<AtomicBool>,
+    show_vram: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn new(card_path: PathBuf, audio_tx: Option<Sender<[i16; 2]>>) -> Self {
+        let (command_tx, command_rx) = channel::unbounded();
+        let (frame_tx, frame_rx) = channel::bounded(1);
+        let pad = Arc::new(Mutex::new(PadState::default()));
+        let paused = Arc::new(AtomicBool::new(true));
+        let full_speed = Arc::new(AtomicBool::new(false));
+        let show_vram = Arc::new(AtomicBool::new(false));
+
+        let worker_pad = Arc::clone(&pad);
+        let worker_paused = Arc::clone(&paused);
+        let worker_full_speed = Arc::clone(&full_speed);
+        let worker_show_vram = Arc::clone(&show_vram);
+
+        thread::Builder::new()
+            .name("sidd-psx-emulation".into())
+            .spawn(move || {
+                emulation_thread(
+                    command_rx,
+                    frame_tx,
+                    worker_pad,
+                    worker_paused,
+                    worker_full_speed,
+                    worker_show_vram,
+                    audio_tx,
+                    card_path,
+                );
+            })
+            .expect("Could not start the PS1 emulation thread");
+
+        Self {
+            command_tx,
+            frame_rx,
+            pad,
+            paused,
+            full_speed,
+            show_vram,
+        }
+    }
+
+    fn start(&self, system: System) {
+        let _ = self.command_tx.send(WorkerCommand::Start(system));
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    fn stop(&self) {
+        let _ = self.command_tx.send(WorkerCommand::Stop);
+        self.paused.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.command_tx.send(WorkerCommand::Shutdown);
+    }
+}
+
+fn emulation_thread(
+    command_rx: Receiver<WorkerCommand>,
+    frame_tx: Sender<FramePacket>,
+    pad: Arc<Mutex<PadState>>,
+    paused: Arc<AtomicBool>,
+    full_speed: Arc<AtomicBool>,
+    show_vram: Arc<AtomicBool>,
+    audio_tx: Option<Sender<[i16; 2]>>,
+    card_path: PathBuf,
+) {
+    let mut system: Option<System> = None;
+
+    loop {
+        while let Ok(command) = command_rx.try_recv() {
+            match command {
+                WorkerCommand::Start(new_system) => {
+                    system = Some(new_system);
+                    paused.store(false, Ordering::Relaxed);
+                }
+                WorkerCommand::Stop => {
+                    system = None;
+                    paused.store(true, Ordering::Relaxed);
+                }
+                WorkerCommand::Shutdown => return,
+            }
+        }
+
+        if paused.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        let Some(emu) = system.as_mut() else {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+
+        let input = *pad.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gamepad = emu.gamepad_mut();
+        gamepad.set_buttons(input.buttons);
+        gamepad.set_analog_mode(input.analog);
+        gamepad.set_stick_axis(input.left, input.right);
+
+        emu.run_frame(show_vram.load(Ordering::Relaxed));
+
+        if let Some(frame) = emu.frame_buffer.take() {
+            let packet = FramePacket {
+                size: frame.resolution,
+                rgba: bytemuck::cast_slice(&frame.rgba).to_vec(),
+            };
+            let _ = frame_tx.try_send(packet);
+
+            if let Some(card) = emu.memory_card()
+                && let Some(data) = card.dirty_data()
+            {
+                let temp_path = card_path.with_extension("mcd.tmp");
+                if let Err(error) = std::fs::write(&temp_path, data)
+                    .and_then(|()| std::fs::rename(&temp_path, &card_path))
+                {
+                    eprintln!("Could not save memory card: {error}");
+                }
+            }
+        }
+
+        if !full_speed.load(Ordering::Relaxed) {
+            if let Some(audio) = &audio_tx {
+                for sample in &emu.audio_samples {
+                    if audio.send(*sample).is_err() {
+                        break;
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(16));
+            }
+        }
+    }
+}
+
+fn create_audio_output() -> Option<(cpal::Stream, Sender<[i16; 2]>)> {
+    let device = cpal::default_host().default_output_device()?;
+    let config = cpal::StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(AUDIO_RATE),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let (sender, receiver) = channel::bounded::<[i16; 2]>(8192);
+
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |output: &mut [i16], _| {
+                for frame in output.chunks_exact_mut(2) {
+                    let sample = receiver.try_recv().unwrap_or([0, 0]);
+                    frame[0] = sample[0];
+                    frame[1] = sample[1];
+                }
+            },
+            |error| eprintln!("Audio output error: {error}"),
+            None,
+        )
+        .ok()?;
+
+    stream.play().ok()?;
+    Some((stream, sender))
+}
+
+fn load_bios(path: &Path) -> Result<Box<[u8; BIOS_SIZE]>> {
+    let data = std::fs::read(path).with_context(|| format!("Could not read BIOS: {}", path.display()))?;
+    let bios: [u8; BIOS_SIZE] = data
+        .try_into()
+        .map_err(|_| anyhow!("A PlayStation BIOS must be exactly 512 KiB"))?;
+    Ok(Box::new(bios))
+}
+
+fn load_memory_card(path: &Path) -> Result<Box<[u8; CARD_SIZE]>> {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut blank = vec![0u8; CARD_SIZE];
+            blank[0] = b'M';
+            blank[1] = b'C';
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, &blank)?;
+            blank
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let card: [u8; CARD_SIZE] = data
+        .try_into()
+        .map_err(|_| anyhow!("Memory card file must be exactly 128 KiB"))?;
+    Ok(Box::new(card))
+}
+
+fn build_system(
+    bios: &[u8; BIOS_SIZE],
+    game: Option<&Path>,
+    card_path: &Path,
+) -> Result<System> {
+    let mut builder = PSXBuilder::new(Box::new(*bios));
+
+    if let Some(path) = game {
+        let media = match path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+            "cue" => Media::Disc(cue::build_disk(path)?),
+            "bin" => Media::Binary(std::fs::read(path)?),
+            "exe" | "ps-exe" => Media::Executable(std::fs::read(path)?),
+            _ => return Err(anyhow!("Unsupported file. Choose a CUE, BIN, EXE or PS-EXE file.")),
+        };
+        builder = builder.with_media(media);
+    }
+
+    Ok(builder.with_card(load_memory_card(card_path)?).build()?)
+}
+
+fn axis_byte(value: f32, invert: bool) -> u8 {
+    let value = if invert { -value } else { value };
+    ((value.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8
+}
+
+fn psx_button_bit(button: PadButton) -> Option<u32> {
+    Some(match button {
+        PadButton::Select => 0,
+        PadButton::LeftThumb => 1,
+        PadButton::RightThumb => 2,
+        PadButton::Start => 3,
+        PadButton::DPadUp => 4,
+        PadButton::DPadRight => 5,
+        PadButton::DPadDown => 6,
+        PadButton::DPadLeft => 7,
+        PadButton::LeftTrigger2 => 8,
+        PadButton::RightTrigger2 => 9,
+        PadButton::LeftTrigger => 10,
+        PadButton::RightTrigger => 11,
+        PadButton::North => 12,
+        PadButton::East => 13,
+        PadButton::South => 14,
+        PadButton::West => 15,
+        _ => return None,
+    })
+}
+
+struct SIDDPSX {
+    worker: Worker,
+    bios: Option<Box<[u8; BIOS_SIZE]>>,
+    bios_path_file: PathBuf,
+    card_path: PathBuf,
+    current_game: Option<PathBuf>,
+    status: String,
+    texture: Option<TextureHandle>,
+    audio_stream: Option<cpal::Stream>,
+    gilrs: Option<Gilrs>,
+    controller_buttons: u16,
+    left_axis: (f32, f32),
+    right_axis: (f32, f32),
+    analog_mode: bool,
+    about_open: bool,
+    controls_open: bool,
+    fullscreen: bool,
+}
+
+impl SIDDPSX {
+    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let app_dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("SIDD PSX");
+        let _ = std::fs::create_dir_all(&app_dir);
+        let card_path = app_dir.join("memory_cards").join("Card1.mcd");
+        let bios_path_file = app_dir.join("bios_path.txt");
+
+        let saved_bios_path = std::fs::read_to_string(&bios_path_file).ok().map(PathBuf::from);
+        let bios = saved_bios_path.as_deref().and_then(|path| load_bios(path).ok());
+
+        let audio = create_audio_output();
+        let (audio_stream, audio_tx) = match audio {
+            Some((stream, sender)) => (Some(stream), Some(sender)),
+            None => (None, None),
+        };
+        let worker = Worker::new(card_path.clone(), audio_tx);
+
+        let status = if bios.is_some() {
+            "BIOS loaded — choose a game from System → Load Game".to_string()
+        } else {
+            "Choose your PlayStation BIOS from System → Load BIOS".to_string()
+        };
+
+        Self {
+            worker,
+            bios,
+            bios_path_file,
+            card_path,
+            current_game: None,
+            status,
+            texture: None,
+            audio_stream,
+            gilrs: Gilrs::new().ok(),
+            controller_buttons: 0,
+            left_axis: (0.0, 0.0),
+            right_axis: (0.0, 0.0),
+            analog_mode: false,
+            about_open: false,
+            controls_open: false,
+            fullscreen: false,
+        }
+    }
+
+    fn choose_bios(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PlayStation BIOS", &["bin", "BIN"])
+            .set_title("Choose your PlayStation BIOS")
+            .pick_file()
+        else {
+            return;
+        };
+
+        match load_bios(&path) {
+            Ok(bios) => {
+                let _ = std::fs::write(&self.bios_path_file, path.to_string_lossy().as_bytes());
+                self.bios = Some(bios);
+                self.status = format!("BIOS ready: {}", path.display());
+            }
+            Err(error) => self.status = format!("BIOS error: {error:#}"),
+        }
+    }
+
+    fn choose_game(&mut self) {
+        if self.bios.is_none() {
+            self.status = "Load a PlayStation BIOS first.".into();
+            return;
+        }
+
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PlayStation games", &["cue", "bin", "exe", "ps-exe"])
+            .set_title("Choose a PS1 game")
+            .pick_file()
+        else {
+            return;
+        };
+        self.start_game(Some(path));
+    }
+
+    fn start_bios(&mut self) {
+        self.start_game(None);
+    }
+
+    fn start_game(&mut self, game: Option<PathBuf>) {
+        let Some(bios) = self.bios.as_deref() else {
+            self.status = "Load a PlayStation BIOS first.".into();
+            return;
+        };
+
+        match build_system(bios, game.as_deref(), &self.card_path) {
+            Ok(system) => {
+                let label = game.as_ref().map_or_else(|| "PlayStation BIOS".to_string(), |p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                self.worker.start(system);
+                self.current_game = game;
+                self.texture = None;
+                self.status = format!("Running: {label}");
+            }
+            Err(error) => self.status = format!("Could not start game: {error:#}"),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.worker.stop();
+        self.current_game = None;
+        self.texture = None;
+        self.status = "Stopped".into();
+    }
+
+    fn restart(&mut self) {
+        self.start_game(self.current_game.clone());
+    }
+
+    fn poll_controller(&mut self) {
+        let Some(gilrs) = &mut self.gilrs else { return; };
+        while let Some(event) = gilrs.next_event() {
+            match event.event {
+                EventType::ButtonPressed(button, _) => {
+                    if let Some(bit) = psx_button_bit(button) {
+                        self.controller_buttons |= 1 << bit;
+                    }
+                }
+                EventType::ButtonReleased(button, _) => {
+                    if let Some(bit) = psx_button_bit(button) {
+                        self.controller_buttons &= !(1 << bit);
+                    }
+                }
+                EventType::AxisChanged(PadAxis::LeftStickX, value, _) => self.left_axis.0 = value,
+                EventType::AxisChanged(PadAxis::LeftStickY, value, _) => self.left_axis.1 = value,
+                EventType::AxisChanged(PadAxis::RightStickX, value, _) => self.right_axis.0 = value,
+                EventType::AxisChanged(PadAxis::RightStickY, value, _) => self.right_axis.1 = value,
+                _ => {}
+            }
+        }
+    }
+
+    fn update_input(&mut self, ctx: &egui::Context) {
+        self.poll_controller();
+
+        let mut pressed = self.controller_buttons;
+        ctx.input(|input| {
+            let keys = [
+                (egui::Key::ArrowUp, 4),
+                (egui::Key::ArrowRight, 5),
+                (egui::Key::ArrowDown, 6),
+                (egui::Key::ArrowLeft, 7),
+                (egui::Key::Backspace, 0),
+                (egui::Key::Num2, 1),
+                (egui::Key::Num4, 2),
+                (egui::Key::Enter, 3),
+                (egui::Key::Num1, 8),
+                (egui::Key::Num3, 9),
+                (egui::Key::Q, 10),
+                (egui::Key::E, 11),
+                (egui::Key::I, 12),
+                (egui::Key::L, 13),
+                (egui::Key::K, 14),
+                (egui::Key::J, 15),
+            ];
+            for (key, bit) in keys {
+                if input.key_down(key) {
+                    pressed |= 1 << bit;
+                }
+            }
+        });
+
+        if !self.analog_mode {
+            const DEADZONE: f32 = 0.55;
+            if self.left_axis.0 < -DEADZONE { pressed |= 1 << 7; }
+            if self.left_axis.0 > DEADZONE { pressed |= 1 << 5; }
+            if self.left_axis.1 < -DEADZONE { pressed |= 1 << 4; }
+            if self.left_axis.1 > DEADZONE { pressed |= 1 << 6; }
+        }
+
+        let state = PadState {
+            buttons: !pressed,
+            analog: self.analog_mode,
+            left: (axis_byte(self.left_axis.0, false), axis_byte(self.left_axis.1, true)),
+            right: (axis_byte(self.right_axis.0, false), axis_byte(self.right_axis.1, true)),
+        };
+        *self.worker.pad.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+
+    fn update_frame(&mut self, ctx: &egui::Context) {
+        while let Ok(frame) = self.worker.frame_rx.try_recv() {
+            let image = ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
+            if let Some(texture) = &mut self.texture {
+                texture.set(image, TextureOptions::NEAREST);
+            } else {
+                self.texture = Some(ctx.load_texture("SIDD PSX frame", image, TextureOptions::NEAREST));
+            }
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        let paused = !self.worker.paused.load(Ordering::Relaxed);
+        self.worker.paused.store(paused, Ordering::Relaxed);
+        self.status = if paused { "Paused".into() } else { "Running".into() };
+    }
+}
+
+impl eframe::App for SIDDPSX {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|input| input.key_pressed(egui::Key::F3)) {
+            self.toggle_pause();
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::F4)) {
+            let value = !self.worker.full_speed.load(Ordering::Relaxed);
+            self.worker.full_speed.store(value, Ordering::Relaxed);
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Tab)) {
+            self.analog_mode = !self.analog_mode;
+        }
+
+        self.update_input(ctx);
+        self.update_frame(ctx);
+
+        egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("System", |ui| {
+                    if ui.button("Load BIOS…").clicked() {
+                        self.choose_bios();
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.bios.is_some(), egui::Button::new("Load Game…")).clicked() {
+                        self.choose_game();
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.bios.is_some(), egui::Button::new("Start BIOS")).clicked() {
+                        self.start_bios();
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.bios.is_some(), egui::Button::new("Restart")).clicked() {
+                        self.restart();
+                        ui.close();
+                    }
+                    if ui.button("Stop").clicked() {
+                        self.stop();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Exit").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+
+                ui.menu_button("Settings", |ui| {
+                    let mut full_speed = self.worker.full_speed.load(Ordering::Relaxed);
+                    if ui.checkbox(&mut full_speed, "Full Speed (mute audio)").changed() {
+                        self.worker.full_speed.store(full_speed, Ordering::Relaxed);
+                    }
+                    let mut show_vram = self.worker.show_vram.load(Ordering::Relaxed);
+                    if ui.checkbox(&mut show_vram, "Show VRAM").changed() {
+                        self.worker.show_vram.store(show_vram, Ordering::Relaxed);
+                        self.texture = None;
+                    }
+                    ui.checkbox(&mut self.analog_mode, "Analog controller mode");
+                    if ui.button("Fullscreen").clicked() {
+                        self.fullscreen = !self.fullscreen;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                        ui.close();
+                    }
+                });
+
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Controls").clicked() {
+                        self.controls_open = true;
+                        ui.close();
+                    }
+                    if ui.button("About SIDD PSX").clicked() {
+                        self.about_open = true;
+                        ui.close();
+                    }
+                    ui.hyperlink_to("Source code", "https://github.com/siddop422/doom-remake");
+                });
+            });
+        });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::BLACK))
+            .show(ctx, |ui| {
+                ui.centered_and_justified(|ui| {
+                    if let Some(texture) = &self.texture {
+                        let available = ui.available_size();
+                        let aspect = texture.size()[0] as f32 / texture.size()[1] as f32;
+                        let mut size = available;
+                        if size.x / size.y > aspect {
+                            size.x = size.y * aspect;
+                        } else {
+                            size.y = size.x / aspect;
+                        }
+                        let image = egui::Image::from_texture(
+                            egui::load::SizedTexture::new(texture.id(), size),
+                        );
+                        ui.add(image);
+                    } else {
+                        ui.vertical_centered(|ui| {
+                            ui.heading(egui::RichText::new("SIDD PSX").size(36.0).strong());
+                            ui.add_space(8.0);
+                            ui.label("Native Rust PlayStation emulator");
+                            ui.add_space(20.0);
+                            ui.label("System → Load BIOS…");
+                            ui.label("System → Load Game…");
+                            ui.add_space(12.0);
+                            ui.label("CUE / BIN / EXE / PS-EXE");
+                        });
+                    }
+                });
+            });
+
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                ui.separator();
+                if self.bios.is_some() {
+                    ui.colored_label(Color32::LIGHT_GREEN, "BIOS READY");
+                } else {
+                    ui.colored_label(Color32::YELLOW, "NO BIOS");
+                }
+                if self.audio_stream.is_none() {
+                    ui.separator();
+                    ui.colored_label(Color32::YELLOW, "AUDIO DEVICE UNAVAILABLE");
+                }
+            });
+        });
+
+        if self.about_open {
+            egui::Window::new("About SIDD PSX")
+                .open(&mut self.about_open)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.heading("SIDD PSX");
+                    ui.label("A native desktop PlayStation emulator written in Rust.");
+                    ui.separator();
+                    ui.label("Project and branding: Sidd");
+                    ui.label("Development assistance: ChatGPT (OpenAI)");
+                    ui.label("Emulation engine: StarPSX by Anjishnu Banerjee and contributors");
+                    ui.hyperlink_to("StarPSX source", "https://github.com/kaezrr/starpsx");
+                    ui.label("License: GPLv3");
+                    ui.label("Unofficial project. Not affiliated with Sony.");
+                });
+        }
+
+        if self.controls_open {
+            egui::Window::new("Controls")
+                .open(&mut self.controls_open)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    egui::Grid::new("control_grid").striped(true).show(ui, |ui| {
+                        ui.label("PS1 button"); ui.label("Keyboard"); ui.end_row();
+                        ui.label("D-pad"); ui.label("Arrow keys"); ui.end_row();
+                        ui.label("Cross / Circle"); ui.label("K / L"); ui.end_row();
+                        ui.label("Triangle / Square"); ui.label("I / J"); ui.end_row();
+                        ui.label("L1 / R1"); ui.label("Q / E"); ui.end_row();
+                        ui.label("L2 / R2"); ui.label("1 / 3"); ui.end_row();
+                        ui.label("Select / Start"); ui.label("Backspace / Enter"); ui.end_row();
+                        ui.label("Pause / Full Speed"); ui.label("F3 / F4"); ui.end_row();
+                        ui.label("Toggle Analog Mode"); ui.label("Tab"); ui.end_row();
+                    });
+                    ui.label("USB gamepads are also supported.");
+                });
+        }
+
+        let running = !self.worker.paused.load(Ordering::Relaxed);
+        ctx.request_repaint_after(if running { Duration::from_millis(8) } else { Duration::from_millis(50) });
+    }
+}
+
+impl Drop for SIDDPSX {
+    fn drop(&mut self) {
+        let _ = self.worker.command_tx.send(WorkerCommand::Shutdown);
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        centered: true,
+        vsync: true,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([900.0, 650.0])
+            .with_min_inner_size([640.0, 480.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "SIDD PSX",
+        options,
+        Box::new(|cc| Ok(Box::new(SIDDPSX::new(cc)))),
+    )
+}

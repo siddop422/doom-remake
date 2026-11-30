@@ -1,12 +1,13 @@
 # Third-party notices
 
-## eNGE PlayStation emulator
+## StarPSX
 
-The file index-webgl2.js and the upstream-derived base stylesheet in index-webgl2.css include the eNGE emulator project by Rene Kootstra.
+SIDD PSX links to the StarPSX emulator core, a native Rust PlayStation emulator.
 
-- Project: https://github.com/kootstra-rene/enge-js
-- License: MIT
-- Copyright: Copyright (c) 2021 Rene Kootstra
-- License text: LICENSE-ENGE.txt
+- Project: https://github.com/kaezrr/starpsx
+- Original author: Anjishnu Banerjee
+- License: GNU General Public License version 3 (GPL-3.0)
+- Pinned source revision: `cf0b175c31fbd1d0a6ca419481e3d41d414718e0`
+- Full license text: [LICENSE-STARPSX](LICENSE-STARPSX)
 
-The SIDD PSX frontend is a separate integration and is not the upstream eNGE project.
+SIDD PSX is an independent desktop frontend/integration, branded by Sidd with development assistance from ChatGPT. StarPSX is not affiliated with Sony Interactive Entertainment.
