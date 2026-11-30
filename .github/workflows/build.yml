@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -30,11 +30,26 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/sidd-psx.exe dist/SIDD-PSX.exe
+          Compress-Archive -Path dist/SIDD-PSX.exe -DestinationPath dist/SIDD-PSX-Windows-x64.zip -CompressionLevel Optimal
           $bytes = (Get-Item dist/SIDD-PSX.exe).Length
           Write-Host "SIDD-PSX.exe size: $bytes bytes"
       - uses: actions/upload-artifact@v4
         with:
           name: SIDD-PSX-Windows-x64
-          path: dist/SIDD-PSX.exe
+          path: |
+            dist/SIDD-PSX.exe
+            dist/SIDD-PSX-Windows-x64.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          target_commitish: ${{ github.sha }}
+          name: SIDD PSX v0.1.0
+          generate_release_notes: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/SIDD-PSX.exe
+            dist/SIDD-PSX-Windows-x64.zip
