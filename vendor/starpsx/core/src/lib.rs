@@ -1,0 +1,358 @@
+mod cdrom;
+mod consts;
+mod cpu;
+mod dma;
+mod gpu;
+mod irq;
+mod mdec;
+mod mem;
+mod sched;
+mod sio;
+mod spu;
+mod timers;
+
+use std::collections::HashSet;
+
+use anyhow::Context;
+use starpsx_renderer::FrameBuffer;
+use tracing::info;
+
+use crate::cdrom::CdRom;
+use crate::cdrom::Image;
+use crate::consts::SAMPLES_PER_FRAME;
+use crate::cpu::Cpu;
+use crate::dma::DMAController;
+use crate::gpu::Gpu;
+pub use crate::gpu::Snapshot as GpuSnapshot;
+pub use crate::gpu::VMode;
+use crate::irq::InterruptController;
+use crate::mdec::MacroDecoder;
+use crate::mem::bios::Bios;
+use crate::mem::ram::Ram;
+use crate::mem::scratch::Scratch;
+use crate::sched::Event;
+use crate::sched::EventScheduler;
+use crate::sio::Sio0;
+use crate::sio::Sio1;
+pub use crate::sio::gamepad;
+use crate::sio::gamepad::Gamepad;
+use crate::sio::memory_card::MemoryCard;
+pub use crate::spu::AdsrPhase;
+pub use crate::spu::Snapshot as SpuSnapshot;
+use crate::spu::Spu;
+pub use crate::spu::VoiceSnapshot;
+use crate::timers::Timers;
+
+pub enum Media {
+    Disc(cue::Disc),
+    Binary(Vec<u8>),
+    Executable(Vec<u8>),
+}
+
+pub struct System {
+    cpu: Cpu,
+    gpu: Gpu,
+    spu: Spu,
+
+    ram: Ram,
+    bios: Bios,
+    scratch: Scratch,
+
+    dma: DMAController,
+    timers: Timers,
+    irqctl: InterruptController,
+
+    cdrom: CdRom,
+    mdec: MacroDecoder,
+
+    sio0: Sio0,
+    sio1: Sio1,
+
+    tty: Vec<u8>,
+    scheduler: EventScheduler,
+
+    // RGBA frame buffer
+    pub frame_buffer: Option<FrameBuffer>,
+    pub audio_samples: Vec<[i16; 2]>,
+}
+
+impl System {
+    fn sideload_exe(&mut self, exe: &[u8]) -> anyhow::Result<()> {
+        // A malformed BIOS or unsupported boot path must not leave the UI
+        // waiting forever while sideloading a PS-EXE.
+        const BIOS_BOOT_BUDGET: usize = 5_000_000;
+        let mut boot_steps = 0usize;
+        while self.cpu.pc != 0x8003_0000 {
+            if boot_steps >= BIOS_BOOT_BUDGET {
+                anyhow::bail!("BIOS did not reach the PS-EXE loader within {BIOS_BOOT_BUDGET} instructions");
+            }
+            Cpu::run_next_instruction(self);
+            self.check_for_tty_output();
+            boot_steps += 1;
+        }
+
+        // Wrap header reads in a helper to avoid repetitive boilerplate
+        let rd = |off| -> anyhow::Result<u32> {
+            exe.get(off..off + 4)
+                .and_then(|b| b.try_into().ok())
+                .map(u32::from_le_bytes)
+                .context("Invalid PS-EXE header")
+        };
+
+        let init_pc = rd(0x10)?;
+        let init_r28 = rd(0x14)?;
+        let exe_addr = rd(0x18)? & 0x001F_FFFF;
+        let exe_size = rd(0x1C)? as usize;
+        let init_sp = rd(0x30)?;
+
+        // Use get_mut to avoid the slice panic if exe_size is garbage
+        let dest = self
+            .ram
+            .bytes
+            .get_mut(exe_addr as usize..exe_addr as usize + exe_size)
+            .context("EXE load address out of RAM bounds")?;
+
+        let src = exe
+            .get(2048..2048 + exe_size)
+            .context("EXE file truncated")?;
+
+        dest.copy_from_slice(src);
+
+        self.cpu.regs[28] = init_r28;
+        if init_sp != 0 {
+            self.cpu.regs[29] = init_sp;
+            self.cpu.regs[30] = init_sp;
+        }
+
+        self.cpu.pc = init_pc;
+
+        Ok(())
+    }
+
+    fn enter_vsync(&mut self, show_vram: bool) -> FrameBuffer {
+        Timers::enter_vsync(self);
+        self.gpu.enter_vsync();
+        self.irqctl.stat().set_vblank(true);
+
+        if show_vram {
+            self.gpu.renderer.produce_vram_framebuffer()
+        } else {
+            self.gpu.renderer.produce_frame_buffer()
+        }
+    }
+
+    fn exit_vsync(&mut self) {
+        self.gpu.exit_vsync();
+        Timers::exit_vsync(self);
+    }
+
+    fn enter_hsync(&mut self) {
+        self.gpu.enter_hsync();
+        Timers::enter_hsync(self);
+    }
+
+    fn check_for_tty_output(&mut self) {
+        let pc = self.cpu.pc & 0x1FFF_FFFF;
+        if (pc == 0xA0 && self.cpu.regs[9] == 0x3C) || (pc == 0xB0 && self.cpu.regs[9] == 0x3D) {
+            let byte = self.cpu.regs[4] as u8;
+            if byte == b'\n' || byte == b'\r' {
+                info!("[TTY]" = %String::from_utf8_lossy(&self.tty));
+                self.tty.clear();
+            } else {
+                self.tty.push(byte);
+            }
+        }
+    }
+
+    /// # Panics
+    ///
+    /// Panics if console has no virtual gamepad in port 0
+    pub const fn gamepad_mut(&mut self) -> &mut Gamepad {
+        self.sio0.device_manager.gamepads[0]
+            .as_mut()
+            .expect("atleast 1 gamepad")
+    }
+
+    pub const fn memory_card(&mut self) -> Option<&mut MemoryCard> {
+        self.sio0.device_manager.memcards[0].as_mut()
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> SystemSnapshot {
+        let cpu = self.cpu.snapshot();
+
+        let base = cpu.pc.wrapping_sub(100 * 4);
+        let ins = std::array::from_fn(|i| {
+            let addr = base.wrapping_add((i * 4) as u32);
+            let inst = self.fetch_instruction(addr);
+            (addr, inst)
+        });
+
+        let spu = self.spu.snapshot();
+        let gpu = self.gpu.snapshot();
+
+        SystemSnapshot { cpu, spu, gpu, ins }
+    }
+
+    // Run emulator for one frame
+    pub fn run_frame(&mut self, show_vram: bool) {
+        self.audio_samples.clear();
+
+        while self.audio_samples.len() != SAMPLES_PER_FRAME {
+            if let Some(event) = self.scheduler.get_next_event() {
+                match event {
+                    Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
+                    Event::VBlankEnd => self.exit_vsync(),
+                    Event::HBlankStart => self.enter_hsync(),
+                    Event::HBlankEnd => Timers::exit_hsync(self),
+                    Event::Timer(x) => Timers::process_interrupt(self, x),
+                    Event::SerialSend => Sio0::process_serial_send(self),
+                    Event::CdromResultIrq(x) => CdRom::handle_response(self, x),
+                    Event::DsrOff => self.sio0.turn_off_dsr(),
+                    Event::SpuTick => {
+                        let samples = Spu::tick(self);
+                        self.audio_samples.push(samples);
+                    }
+                }
+            }
+
+            // Run instructions in blocks of 20
+            for _ in 0..20 {
+                Cpu::run_next_instruction(self);
+                self.check_for_tty_output();
+            }
+
+            // Fixed 2 CPI right now
+            self.scheduler.advance(40);
+        }
+    }
+
+    pub fn step_instruction(&mut self, show_vram: bool) {
+        if let Some(event) = self.scheduler.get_next_event() {
+            match event {
+                Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
+                Event::VBlankEnd => self.exit_vsync(),
+                Event::HBlankStart => self.enter_hsync(),
+                Event::HBlankEnd => Timers::exit_hsync(self),
+                Event::Timer(x) => Timers::process_interrupt(self, x),
+                Event::SerialSend => Sio0::process_serial_send(self),
+                Event::CdromResultIrq(x) => CdRom::handle_response(self, x),
+                Event::DsrOff => self.sio0.turn_off_dsr(),
+                Event::SpuTick => {
+                    // Tick the spu but ignore the samples
+                    let _ = Spu::tick(self);
+                }
+            }
+        }
+
+        // Fixed 2 CPI right now
+        Cpu::run_next_instruction(self);
+        self.scheduler.advance(2);
+
+        self.check_for_tty_output();
+    }
+
+    // Run emulator until it generates a frame or hits a breakpoint
+    pub fn run_till_breakpoint(&mut self, breakpoints: &HashSet<u32>, show_vram: bool) {
+        loop {
+            if breakpoints.contains(&self.cpu.pc) {
+                return;
+            }
+
+            self.step_instruction(show_vram);
+        }
+    }
+}
+
+pub struct SystemSnapshot {
+    pub cpu: cpu::Snapshot,
+    pub spu: spu::Snapshot,
+    pub gpu: gpu::Snapshot,
+
+    /// cpu.pc +- 100
+    pub ins: [(u32, u32); 200],
+}
+
+pub struct PSXBuilder {
+    bios: Bios,
+    disc: Option<Image>,
+    exec: Option<Vec<u8>>,
+    card: Option<MemoryCard>,
+}
+
+impl PSXBuilder {
+    #[must_use]
+    pub const fn new(bios: Box<[u8; 0x80000]>) -> Self {
+        Self {
+            bios: Bios::new(bios),
+            disc: None,
+            exec: None,
+            card: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_media(mut self, media: Media) -> Self {
+        match media {
+            Media::Disc(disc) => self.disc = Some(Image::from_disc(disc)),
+            Media::Binary(bytes) => self.disc = Some(Image::from_bytes(bytes)),
+            Media::Executable(bytes) => self.exec = Some(bytes),
+        }
+
+        self
+    }
+
+    #[must_use]
+    pub fn with_card(mut self, card: Box<[u8; 0x20000]>) -> Self {
+        self.card = Some(MemoryCard::from_bytes(card));
+        self
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if provided ps-exe file is of invalid format
+    pub fn build(self) -> anyhow::Result<System> {
+        let mut psx = System {
+            cpu: Cpu::default(),
+            gpu: Gpu::default(),
+            spu: Spu::default(),
+
+            ram: Ram::default(),
+            bios: self.bios,
+            scratch: Scratch::default(),
+
+            dma: DMAController::default(),
+            timers: Timers::default(),
+            irqctl: InterruptController::default(),
+            cdrom: CdRom::default(),
+            mdec: MacroDecoder::default(),
+
+            tty: Vec::new(),
+            scheduler: EventScheduler::default(),
+
+            // Only 1 gamepad and memory card  for now
+            sio0: Sio0::new([Some(Gamepad::default()), None], [self.card, None]),
+            sio1: Sio1, // Does nothing
+
+            frame_buffer: None,
+            audio_samples: Vec::with_capacity(SAMPLES_PER_FRAME),
+        };
+
+        // Open the shell if nothing is loaded
+        if self.exec.is_none() && self.disc.is_none() {
+            psx.cdrom.open_shell();
+        }
+
+        if let Some(exe) = self.exec {
+            psx.sideload_exe(&exe)?;
+        }
+
+        if let Some(image) = self.disc {
+            psx.cdrom.insert_disc(image);
+        }
+
+        psx.scheduler.init_with_events();
+
+        Ok(psx)
+    }
+}

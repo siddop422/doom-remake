@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,11 +17,13 @@ use starpsx_core::{Media, PSXBuilder, System};
 const BIOS_SIZE: usize = 0x80000;
 const CARD_SIZE: usize = 0x20000;
 const AUDIO_RATE: u32 = 44_100;
+const RAW_SECTOR_SIZE: usize = 2_352;
+const ISO_SECTOR_SIZE: usize = 2_048;
 
 #[derive(Clone)]
 struct FramePacket {
     size: [usize; 2],
-    rgba: Vec<u8>,
+    rgba: Vec<starpsx_renderer::utils::Color>,
 }
 
 #[derive(Clone, Copy)]
@@ -51,25 +54,30 @@ enum WorkerCommand {
 struct Worker {
     command_tx: Sender<WorkerCommand>,
     frame_rx: Receiver<FramePacket>,
+    status_rx: Receiver<String>,
     pad: Arc<Mutex<PadState>>,
     paused: Arc<AtomicBool>,
     full_speed: Arc<AtomicBool>,
     show_vram: Arc<AtomicBool>,
+    low_power: Arc<AtomicBool>,
 }
 
 impl Worker {
     fn new(card_path: PathBuf, audio_tx: Option<Sender<[i16; 2]>>) -> Self {
         let (command_tx, command_rx) = channel::unbounded();
         let (frame_tx, frame_rx) = channel::bounded(1);
+        let (status_tx, status_rx) = channel::bounded(4);
         let pad = Arc::new(Mutex::new(PadState::default()));
         let paused = Arc::new(AtomicBool::new(true));
         let full_speed = Arc::new(AtomicBool::new(false));
         let show_vram = Arc::new(AtomicBool::new(false));
+        let low_power = Arc::new(AtomicBool::new(true));
 
         let worker_pad = Arc::clone(&pad);
         let worker_paused = Arc::clone(&paused);
         let worker_full_speed = Arc::clone(&full_speed);
         let worker_show_vram = Arc::clone(&show_vram);
+        let worker_low_power = Arc::clone(&low_power);
 
         thread::Builder::new()
             .name("sidd-psx-emulation".into())
@@ -81,6 +89,8 @@ impl Worker {
                     worker_paused,
                     worker_full_speed,
                     worker_show_vram,
+                    worker_low_power,
+                    status_tx,
                     audio_tx,
                     card_path,
                 );
@@ -90,10 +100,12 @@ impl Worker {
         Self {
             command_tx,
             frame_rx,
+            status_rx,
             pad,
             paused,
             full_speed,
             show_vram,
+            low_power,
         }
     }
 
@@ -114,6 +126,16 @@ impl Drop for Worker {
     }
 }
 
+fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown emulator core panic".to_string()
+    }
+}
+
 fn emulation_thread(
     command_rx: Receiver<WorkerCommand>,
     frame_tx: Sender<FramePacket>,
@@ -121,10 +143,13 @@ fn emulation_thread(
     paused: Arc<AtomicBool>,
     full_speed: Arc<AtomicBool>,
     show_vram: Arc<AtomicBool>,
-    audio_tx: Option<Sender<[i16; 2]>>,
+    low_power: Arc<AtomicBool>,
+    status_tx: Sender<String>,
+    audio_tx: Option<Sender<Vec<[i16; 2]>>>,
     card_path: PathBuf,
 ) {
     let mut system: Option<System> = None;
+    let mut skip_next_display = false;
 
     loop {
         while let Ok(command) = command_rx.try_recv() {
@@ -157,14 +182,38 @@ fn emulation_thread(
         gamepad.set_analog_mode(input.analog);
         gamepad.set_stick_axis(input.left, input.right);
 
-        emu.run_frame(show_vram.load(Ordering::Relaxed));
+        // Catch core panics (unsupported operations, malformed DMA, bad disc
+        // data) so one game cannot terminate the entire desktop application.
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            emu.run_frame(show_vram.load(Ordering::Relaxed));
+        })) {
+            let reason = panic_reason(payload.as_ref());
+            let _ = status_tx.try_send(format!("Emulation stopped safely: {reason}"));
+            system = None;
+            paused.store(true, Ordering::Relaxed);
+            continue;
+        }
+
+        if !full_speed.load(Ordering::Relaxed) {
+            if let Some(audio) = &audio_tx {
+                // Batch a whole frame of samples in one channel message instead
+                // of sending ~735 tiny messages per emulated frame.
+                let _ = audio.send(emu.audio_samples.clone());
+            } else {
+                thread::sleep(Duration::from_micros(16_667));
+            }
+        }
 
         if let Some(frame) = emu.frame_buffer.take() {
-            let packet = FramePacket {
-                size: frame.resolution,
-                rgba: bytemuck::cast_slice(&frame.rgba).to_vec(),
-            };
-            let _ = frame_tx.try_send(packet);
+            if !low_power.load(Ordering::Relaxed) || !skip_next_display {
+                let packet = FramePacket {
+                    size: frame.resolution,
+                    // Move the pixel allocation instead of copying it again.
+                    rgba: frame.rgba,
+                };
+                let _ = frame_tx.try_send(packet);
+            }
+            skip_next_display = !skip_next_display;
 
             if let Some(card) = emu.memory_card()
                 && let Some(data) = card.dirty_data()
@@ -173,40 +222,40 @@ fn emulation_thread(
                 if let Err(error) = std::fs::write(&temp_path, data)
                     .and_then(|()| std::fs::rename(&temp_path, &card_path))
                 {
-                    eprintln!("Could not save memory card: {error}");
+                    let _ = status_tx.try_send(format!("Memory-card save failed: {error}"));
                 }
-            }
-        }
-
-        if !full_speed.load(Ordering::Relaxed) {
-            if let Some(audio) = &audio_tx {
-                for sample in &emu.audio_samples {
-                    if audio.send(*sample).is_err() {
-                        break;
-                    }
-                }
-            } else {
-                thread::sleep(Duration::from_millis(16));
             }
         }
     }
 }
 
-fn create_audio_output() -> Option<(cpal::Stream, Sender<[i16; 2]>)> {
+fn create_audio_output() -> Option<(cpal::Stream, Sender<Vec<[i16; 2]>>)> {
     let device = cpal::default_host().default_output_device()?;
     let config = cpal::StreamConfig {
         channels: 2,
         sample_rate: AUDIO_RATE,
         buffer_size: cpal::BufferSize::Default,
     };
-    let (sender, receiver) = channel::bounded::<[i16; 2]>(8192);
-
+    let (sender, receiver) = channel::bounded::<Vec<[i16; 2]>>(4);
     let stream = device
         .build_output_stream(
             &config,
             move |output: &mut [i16], _| {
+                let mut current_chunk: Option<Vec<[i16; 2]>> = None;
+                let mut cursor = 0usize;
                 for frame in output.chunks_exact_mut(2) {
-                    let sample = receiver.try_recv().unwrap_or([0, 0]);
+                    if cursor >= current_chunk.as_ref().map_or(0, Vec::len) {
+                        current_chunk = receiver.try_recv().ok();
+                        cursor = 0;
+                    }
+                    let sample = match current_chunk.as_ref() {
+                        Some(samples) if cursor < samples.len() => {
+                            let sample = samples[cursor];
+                            cursor += 1;
+                            sample
+                        }
+                        _ => [0, 0],
+                    };
                     frame[0] = sample[0];
                     frame[1] = sample[1];
                 }
@@ -250,6 +299,47 @@ fn load_memory_card(path: &Path) -> Result<Box<[u8; CARD_SIZE]>> {
     Ok(Box::new(card))
 }
 
+fn bcd(value: usize) -> u8 {
+    (((value / 10) as u8) << 4) | (value % 10) as u8
+}
+
+// The core reads raw 2352-byte CD sectors. Convert common 2048-byte ISO
+// sectors into minimal Mode-2/Form-1 sectors for single-track data images.
+fn load_disc_bytes(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("Could not read disc image: {}", path.display()))?;
+    if bytes.is_empty() {
+        return Err(anyhow!("Disc image is empty"));
+    }
+    if bytes.len().is_multiple_of(RAW_SECTOR_SIZE) {
+        return Ok(bytes);
+    }
+    if !bytes.len().is_multiple_of(ISO_SECTOR_SIZE) {
+        return Err(anyhow!(
+            "Disc image size is not aligned to raw 2352-byte or ISO 2048-byte sectors. For multi-track games, load the CUE file."
+        ));
+    }
+
+    let sectors = bytes.len() / ISO_SECTOR_SIZE;
+    let mut raw = vec![0u8; sectors * RAW_SECTOR_SIZE];
+    for (lba, (source, target)) in bytes
+        .chunks_exact(ISO_SECTOR_SIZE)
+        .zip(raw.chunks_exact_mut(RAW_SECTOR_SIZE))
+        .enumerate()
+    {
+        target[1..11].fill(0xFF);
+        let absolute = lba + 150;
+        target[12] = bcd(absolute / (60 * 75));
+        target[13] = bcd((absolute / 75) % 60);
+        target[14] = bcd(absolute % 75);
+        target[15] = 2;
+        target[16..24].fill(0);
+        target[24..24 + ISO_SECTOR_SIZE].copy_from_slice(source);
+        // The core consumes the data/subheader bytes but does not verify EDC/ECC.
+    }
+    Ok(raw)
+}
+
 fn build_system(
     bios: &[u8; BIOS_SIZE],
     game: Option<&Path>,
@@ -260,9 +350,9 @@ fn build_system(
     if let Some(path) = game {
         let media = match path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
             "cue" => Media::Disc(cue::build_disk(path)?),
-            "bin" => Media::Binary(std::fs::read(path)?),
+            "bin" | "img" | "iso" | "mdf" => Media::Binary(load_disc_bytes(path)?),
             "exe" | "ps-exe" => Media::Executable(std::fs::read(path)?),
-            _ => return Err(anyhow!("Unsupported file. Choose a CUE, BIN, EXE or PS-EXE file.")),
+            _ => return Err(anyhow!("Unsupported file. Choose CUE, BIN, IMG, ISO, MDF, EXE or PS-EXE.")),
         };
         builder = builder.with_media(media);
     }
@@ -387,7 +477,7 @@ impl SIDDPSX {
         }
 
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("PlayStation games", &["cue", "bin", "exe", "ps-exe"])
+            .add_filter("PlayStation games", &["cue", "bin", "img", "iso", "mdf", "exe", "ps-exe"])
             .set_title("Choose a PS1 game")
             .pick_file()
         else {
@@ -406,15 +496,16 @@ impl SIDDPSX {
             return;
         };
 
-        match build_system(bios, game.as_deref(), &self.card_path) {
-            Ok(system) => {
+        match catch_unwind(AssertUnwindSafe(|| build_system(bios, game.as_deref(), &self.card_path))) {
+            Ok(Ok(system)) => {
                 let label = game.as_ref().map_or_else(|| "PlayStation BIOS".to_string(), |p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 self.worker.start(system);
                 self.current_game = game;
                 self.texture = None;
                 self.status = format!("Running: {label}");
             }
-            Err(error) => self.status = format!("Could not start game: {error:#}"),
+            Ok(Err(error)) => self.status = format!("Could not start game: {error:#}"),
+            Err(payload) => self.status = format!("Game load stopped safely: {}", panic_reason(payload.as_ref())),
         }
     }
 
@@ -501,7 +592,10 @@ impl SIDDPSX {
 
     fn update_frame(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.worker.frame_rx.try_recv() {
-            let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                frame.size,
+                bytemuck::cast_slice(&frame.rgba),
+            );
             if let Some(texture) = &mut self.texture {
                 texture.set(image, TextureOptions::NEAREST);
             } else {
@@ -531,6 +625,11 @@ impl eframe::App for SIDDPSX {
         }
 
         self.update_input(ctx);
+        while let Ok(message) = self.worker.status_rx.try_recv() {
+            self.status = message;
+            self.current_game = None;
+            self.texture = None;
+        }
         self.update_frame(ctx);
 
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
@@ -571,6 +670,10 @@ impl eframe::App for SIDDPSX {
                     if ui.checkbox(&mut show_vram, "Show VRAM").changed() {
                         self.worker.show_vram.store(show_vram, Ordering::Relaxed);
                         self.texture = None;
+                    }
+                    let mut low_power = self.worker.low_power.load(Ordering::Relaxed);
+                    if ui.checkbox(&mut low_power, "Low-power display (skip alternate frames)").changed() {
+                        self.worker.low_power.store(low_power, Ordering::Relaxed);
                     }
                     ui.checkbox(&mut self.analog_mode, "Analog controller mode");
                     if ui.button("Fullscreen").clicked() {
@@ -680,7 +783,7 @@ impl eframe::App for SIDDPSX {
         }
 
         let running = !self.worker.paused.load(Ordering::Relaxed);
-        ctx.request_repaint_after(if running { Duration::from_millis(8) } else { Duration::from_millis(50) });
+        ctx.request_repaint_after(if running { Duration::from_millis(16) } else { Duration::from_millis(50) });
     }
 }
 
@@ -695,8 +798,8 @@ fn main() -> eframe::Result {
         centered: true,
         vsync: true,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 650.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_inner_size([720.0, 540.0])
+            .with_min_inner_size([512.0, 384.0]),
         ..Default::default()
     };
 

@@ -1,56 +1,56 @@
 # SIDD PSX
 
-**A native Windows PlayStation emulator desktop application written in Rust. No browser, HTML, WebAssembly, Electron, WebView or .NET.**
+**A native Windows PlayStation 1 emulator desktop application written in Rust. No browser, HTML, WebAssembly, Electron, WebView or .NET.**
 
-SIDD PSX uses the open-source [StarPSX](https://github.com/kaezrr/starpsx) Rust emulation core by Anjishnu Banerjee and contributors. The desktop interface, project branding and integration are by **Sidd**, with development assistance from **ChatGPT**.
+SIDD PSX uses a locally maintained, patched copy of the open-source [StarPSX](https://github.com/kaezrr/starpsx) Rust emulation core by Anjishnu Banerjee and contributors. The desktop application, integration, branding and performance work are by **Sidd**, with development assistance from **ChatGPT**.
 
-## Run
+## Download
 
-Download the standalone `SIDD-PSX.exe` from the **Build SIDD PSX (Windows)** GitHub Actions artifact. Double-click it. It opens its own native desktop window.
-
-No browser or separate .NET/WebView runtime is required. The app uses a native eframe/egui desktop window, Rust emulation core, the Windows audio device and native file dialogs.
+Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/releases) and download `SIDD-PSX.exe` or the EXE-only ZIP for the latest version.
 
 ## First launch
 
-1. Open **System → Load BIOS…** and select a legally dumped 512 KiB PlayStation BIOS (for example, SCPH-1001).
+1. Open **System → Load BIOS…** and select a legally dumped 512 KiB PlayStation BIOS.
 2. Choose **System → Load Game…** and open one of your own PS1 games.
-3. For multi-track discs, select the `.cue` file with its BIN track files in the same folder. Single-file `.bin` and supported `.exe` / `.ps-exe` homebrew executables can also be loaded.
-4. Configure controller behavior in **Settings** and open **Help → Controls** for the keyboard mapping.
+3. For multi-track discs, select the `.cue` file with its referenced track files in the same folder. Single-file raw `.bin` / `.img` / `.mdf` images and 2048-byte `.iso` images are supported. ISO sectors are wrapped into raw CD sectors before loading.
+4. Use **Settings → Low-power display** on slower PCs. It skips alternate frontend display uploads; the emulation core still executes every frame.
 
 The BIOS and commercial game files are not included.
 
-## Features
+## Performance and stability updates
 
-- Rust MIPS R3000A CPU, GTE, GPU software renderer, DMA, timers, CD-ROM, MDEC and SPU.
-- Real-time stereo game audio through the system output device.
-- Native desktop window with 4:3 display scaling and nearest-neighbour image presentation.
-- Keyboard and USB gamepad input, including analog controller mode.
-- CUE/BIN disc images and supported PS-EXE executables.
-- Persistent virtual memory card saved in the user's local application-data folder.
-- Pause, restart, full-speed mode, VRAM display and native file pickers.
-- Optimized release build with LTO, one codegen unit and stripped symbols.
+- Audio samples are transferred in one frame-sized batch rather than hundreds of tiny channel messages per frame.
+- The frame path moves the emulator's pixel buffer instead of allocating an extra RGBA copy.
+- Low-power mode reduces display uploads to alternate frames and uses a smaller default window.
+- Panics inside the emulator core are caught and reported in the status bar. Unsupported operations no longer automatically terminate the whole desktop app.
+- Linked-list DMA tracks visited RAM headers and stops on a repeated address instead of freezing forever.
+- Renderer VRAM coordinates wrap correctly at the 1024×512 boundaries; malformed quick fills are clamped safely.
+- Zero-area textured/shaded triangles are ignored before interpolation can divide by zero.
+- CD-ROM command 0Bh (Mute) is implemented; unsupported CD-ROM commands return a drive error rather than aborting.
+- Unsupported SPU/GPU registers and unknown memory-mapped addresses use conservative fallbacks instead of panicking.
+
+These guardrails improve stability and let some games progress further, but placeholder hardware behavior is not the same as full emulation. Compatibility still varies by title; PAL timing and several less-common GPU, CD-ROM, SPU and DMA behaviors remain incomplete.
 
 ## Controls
 
 Arrow keys = D-pad; K/L = Cross/Circle; I/J = Triangle/Square; Q/E = L1/R1; 1/3 = L2/R2; Backspace = Select; Enter = Start; F3 = Pause; F4 = Full Speed; Tab = toggle analog mode. USB gamepads are supported.
-
-## Compatibility
-
-This is an actively developed emulator, not a promise that every PS1 game works. The upstream compatibility list marks Crash Bandicoot, Crash Bandicoot 2, Final Fantasy VII, Metal Gear Solid, Resident Evil 3, Ridge Racer and several other games as playable. Several other titles still have boot issues or glitches. See [Compatibility.md](Compatibility.md). The current upstream notes say PAL timing is not implemented, so NTSC games are the best starting point.
 
 ## Build from source
 
 Requires a current stable Rust toolchain and native platform build tools.
 
 ```powershell
+cargo test
 cargo build --release
 ```
 
+The upstream core, renderer, CUE reader and proc-macro crate are included under `vendor/starpsx`, with the upstream GPL-3.0 license retained in [LICENSE-STARPSX](LICENSE-STARPSX).
+
 ## Credits and licensing
 
-- **Sidd** — SIDD PSX project branding and integration.
+- **Sidd** — SIDD PSX project, branding and integration.
 - **ChatGPT (OpenAI)** — development assistance.
-- **Anjishnu Banerjee and StarPSX contributors** — PlayStation emulation core, software renderer and controller implementation.
-- **StarPSX license:** GNU GPL version 3. See [LICENSE-STARPSX](LICENSE-STARPSX).
+- **Anjishnu Banerjee and StarPSX contributors** — original emulation core, software renderer, CUE reader and controller implementation.
+- **StarPSX license:** GNU GPL version 3. See [LICENSE-STARPSX](LICENSE-STARPSX) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 This is an unofficial emulator and is not affiliated with Sony Interactive Entertainment. PlayStation is a trademark of Sony Interactive Entertainment.
