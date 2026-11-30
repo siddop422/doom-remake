@@ -1,4 +1,4 @@
-name: Build Windows EXE and Android APK
+name: Build standalone SIDD PSX packages
 
 on:
   push:
@@ -10,25 +10,39 @@ permissions:
 
 jobs:
   windows:
-    name: Windows x64 launcher
+    name: Standalone Windows EXE (no .NET / WebView2 installer)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-python@v5
         with:
-          dotnet-version: '8.0.x'
-      - name: Publish Windows app
-        run: dotnet publish desktop/PSXLauncher.csproj -c Release -r win-x64 --self-contained false -o publish/win
-      - name: Strip unused symbols and documentation
+          python-version: '3.x'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Bundle emulator into one HTML resource
+        run: python desktop/bundle.py
+      - name: Compile native launcher and embed emulator
         shell: pwsh
         run: |
-          Remove-Item publish/win/*.xml -ErrorAction SilentlyContinue
-          Remove-Item publish/win/*.pdb -ErrorAction SilentlyContinue
-          Remove-Item publish/win/Microsoft.Web.WebView2.Wpf.dll -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force publish | Out-Null
+          Copy-Item dist/SiddPSX.html publish/SIDD-PSX.html
+          Push-Location publish
+          try {
+            Set-Content -Path SiddPSX.rc -Value '#include <windows.h>`n101 RCDATA "SIDD-PSX.html"' -Encoding Ascii
+            rc /nologo /fo SiddPSX.res SiddPSX.rc
+            cl /nologo /c /O1 /Os /GS- /Zl /DUNICODE /D_UNICODE ../desktop/launcher.c /Fo:launcher.obj
+            link /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup /NODEFAULTLIB /OPT:REF /OPT:ICF /OUT:SiddPSX.exe launcher.obj SiddPSX.res kernel32.lib user32.lib shell32.lib
+          } finally {
+            Pop-Location
+          }
+          $size = (Get-Item publish/SiddPSX.exe).Length
+          Write-Host "Standalone EXE size: $size bytes"
+          if ($size -ge 2MB) { throw "EXE exceeds the 2 MB size target." }
       - uses: actions/upload-artifact@v4
         with:
-          name: SiddPSX-Windows-x64
-          path: publish/win/
+          name: SiddPSX-Standalone-Windows-x64
+          path: publish/SiddPSX.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -45,7 +59,7 @@ jobs:
         run: |
           curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp
-      - name: Build debug APK
+      - name: Build APK
         run: /tmp/gradle-8.9/bin/gradle -p android assembleDebug --no-daemon
       - name: Name APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk SiddPSX-Android-debug.apk
