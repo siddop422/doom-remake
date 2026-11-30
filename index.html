@@ -32,7 +32,7 @@
 </main>
 <section class="bottom-bar">
  <div class="output-control"><label for="display-size">WINDOW SIZE</label><select id="display-size"><option value="fit">Fit screen</option><option value="640">640 × 480</option><option value="960">960 × 720</option><option value="1280">1280 × 960</option></select></div>
- <div class="backend-control"><span class="micro-label">RENDER BACKEND</span><strong>WEBGL 2 · GPU</strong></div>
+ <div class="backend-control"><label for="backend-select">RENDER BACKEND</label><select id="backend-select"><option value="webgl2">WebGL 2</option><option value="webgpu">WebGPU · Experimental</option></select></div>
  <div class="bottom-note">Q1 / Q2 / Q4 changes internal render quality. Higher quality uses more GPU memory.</div>
  <div class="credit-mini">MADE BY <b>SIDD</b></div>
 </section>
@@ -63,7 +63,22 @@
  <div class="touch-menu"><button aria-label="Select" data-virtual-property="lo" data-virtual-bit="1" class="touch-button select">Select</button><button aria-label="Start" data-virtual-property="lo" data-virtual-bit="8" class="touch-button start">Start</button></div>
  <div class="touch-shoulders"><div class="touch-shoulder-pair"><button data-virtual-property="hi" data-virtual-bit="4" class="touch-button">L1</button><button data-virtual-property="hi" data-virtual-bit="1" class="touch-button">L2</button></div><div class="touch-shoulder-pair"><button data-virtual-property="hi" data-virtual-bit="8" class="touch-button">R1</button><button data-virtual-property="hi" data-virtual-bit="2" class="touch-button">R2</button></div></div>
 </div>
-<script src="index-webgl2.js"></script>
+<script>
+(() => {
+  let backend = 'webgl2';
+  try { backend = localStorage.getItem('sidd-psx-backend') || 'webgl2'; } catch (_) {}
+  const hasWebGPU = !!(navigator.gpu);
+  if (backend === 'webgpu' && !hasWebGPU) backend = 'webgl2';
+  window.SIDD_BACKEND = backend;
+  const script = document.createElement('script');
+  script.src = backend === 'webgpu' ? 'index-webgpu.js' : 'index-webgl2.js';
+  window.SIDD_CORE_PROMISE = new Promise((resolve, reject) => {
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('Unable to load the selected emulator backend.'));
+    document.head.appendChild(script);
+  });
+})();
+</script>
 <script>
 (() => {
  const $ = id => document.getElementById(id), fileInput = $('file'), welcome = $('welcome');
@@ -72,14 +87,19 @@
  $('display-size').value = size; document.body.dataset.output = size;
  $('display-size').addEventListener('change', event => { size=event.target.value;document.body.dataset.output=size;try{localStorage.setItem('sidd-psx-display-size',size)}catch(_){} });
  const probe=document.createElement('canvas'), gl=probe.getContext('webgl2',{antialias:false,powerPreference:'high-performance'});
- $('backend-status').textContent=gl?'WEBGL 2 AVAILABLE':'WEBGL 2 NOT AVAILABLE';
- if(!gl){statusText.textContent='WEBGL2 NOT SUPPORTED';statusLight.classList.add('offline')}
+ const backendSelect=$('backend-select'), backend=window.SIDD_BACKEND||'webgl2', webgpuAvailable=!!navigator.gpu;
+ backendSelect.value=backend;
+ backendSelect.querySelector('option[value="webgpu"]').disabled=!webgpuAvailable;
+ $('backend-status').textContent=backend==='webgpu'?'WEBGPU EXPERIMENTAL':(gl?'WEBGL 2 AVAILABLE':'WEBGL 2 NOT AVAILABLE');
+ backendSelect.addEventListener('change',()=>{try{localStorage.setItem('sidd-psx-backend',backendSelect.value)}catch(_){}location.reload()});
+ if(backend==='webgl2'&&!gl){statusText.textContent='WEBGL2 NOT SUPPORTED';statusLight.classList.add('offline')}
+ if(backend==='webgpu'&&!webgpuAvailable){statusText.textContent='WEBGPU NOT AVAILABLE';statusLight.classList.add('offline')}
  const markFilesLoaded = files => { if(files && files.length){welcome.hidden=true;statusText.textContent='FILES SELECTED · '+Array.from(files).slice(0,2).map(f=>f.name).join(' + ');statusLight.classList.add('active')} };
  fileInput.addEventListener('change',()=>markFilesLoaded(fileInput.files));
  document.addEventListener('drop',event=>markFilesLoaded(event.dataTransfer && event.dataTransfer.files));
  const menu=$('control-menu'),openMenu=()=>{menu.hidden=false;menu.classList.add('open');$('menu-button').setAttribute('aria-expanded','true')},closeMenu=()=>{menu.classList.remove('open');menu.hidden=true;$('menu-button').setAttribute('aria-expanded','false')};
  $('menu-button').addEventListener('click',openMenu);$('close-menu').addEventListener('click',closeMenu);menu.addEventListener('click',e=>{if(e.target===menu)closeMenu()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});
- window.addEventListener('load',()=>{if(typeof window.init==='function')window.init();else{statusText.textContent='EMULATOR CORE FAILED TO START';statusLight.classList.add('offline')}});
+ window.addEventListener('load',async()=>{try{await window.SIDD_CORE_PROMISE;if(window.SIDD_BACKEND==='webgpu'){await window.startWebGPU()}else if(typeof window.init==='function'){window.init()}else{throw new Error('init() was not exported')}}catch(error){console.error(error);statusText.textContent='BACKEND STARTUP FAILED · SELECT WEBGL 2';statusLight.classList.add('offline');$('backend-status').textContent='STARTUP ERROR'}});
  if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline cache unavailable:',e));
 })();
 </script>
