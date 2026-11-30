@@ -19,13 +19,10 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish Windows app
         run: dotnet publish desktop/PSXLauncher.csproj -c Release -r win-x64 --self-contained false -o publish/win
-      - name: Package Windows files
-        shell: pwsh
-        run: Compress-Archive -Path publish/win/* -DestinationPath SiddPSX-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: SiddPSX-Windows-x64
-          path: SiddPSX-Windows-x64.zip
+          path: publish/win/
           if-no-files-found: error
           retention-days: 14
 
