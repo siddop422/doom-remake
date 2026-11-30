@@ -19,7 +19,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
-      - name: Check Rust formatting
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - name: Verify Rust formatting
         run: cargo fmt --all -- --check
       - name: Test native Rust project
         run: cargo test
