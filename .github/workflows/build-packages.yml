@@ -27,9 +27,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force publish | Out-Null
           Copy-Item dist/SiddPSX.html publish/SIDD-PSX.html
+          Copy-Item desktop/SiddPSX.rc publish/SiddPSX.rc
           Push-Location publish
           try {
-            Set-Content -Path SiddPSX.rc -Value '#include <windows.h>`n101 RCDATA "SIDD-PSX.html"' -Encoding Ascii
             rc /nologo /fo SiddPSX.res SiddPSX.rc
             cl /nologo /c /O1 /Os /GS- /Zl /DUNICODE /D_UNICODE ../desktop/launcher.c /Fo:launcher.obj
             link /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup /NODEFAULTLIB /OPT:REF /OPT:ICF /OUT:SiddPSX.exe launcher.obj SiddPSX.res kernel32.lib user32.lib shell32.lib
