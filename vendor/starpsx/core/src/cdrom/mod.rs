@@ -301,7 +301,8 @@ impl CdRom {
             0x19 => cdrom.test(),
             0x1A => cdrom.get_id(),
             0x1B => cdrom.reads(),
-            _ => unimplemented!("cdrom command {cmd:02x}"),
+            // Unknown command codes receive the controller error response.
+            _ => cdrom.invalid(),
         };
 
         cdrom.parameters.clear();
@@ -350,7 +351,17 @@ impl CdRom {
                     return;
                 };
 
-                let sector = inserted_disk.advance_sector();
+                let Some(sector) = inserted_disk.advance_sector() else {
+                    // A read that reaches/passes the end of the image is a
+                    // drive error, not a reason to panic the whole emulator.
+                    cdrom.results = vec![cdrom.status.with_error()];
+                    cdrom.hintsts.set_interrupt(irq);
+                    cdrom.address.set_result_read_ready(true);
+                    if cdrom.hintsts.0 & cdrom.hintmsk.0 != 0 {
+                        system.irqctl.stat().set_cdrom(true);
+                    }
+                    return;
+                };
                 let sector_was_audio = cdrom.process_sector(sector);
 
                 // Should not trigger any interrupts

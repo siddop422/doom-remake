@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -150,6 +150,7 @@ fn emulation_thread(
 ) {
     let mut system: Option<System> = None;
     let mut skip_next_display = false;
+    let mut next_frame_deadline = Instant::now();
 
     loop {
         while let Ok(command) = command_rx.try_recv() {
@@ -167,6 +168,7 @@ fn emulation_thread(
         }
 
         if paused.load(Ordering::Relaxed) {
+            next_frame_deadline = Instant::now();
             thread::sleep(Duration::from_millis(10));
             continue;
         }
@@ -196,12 +198,27 @@ fn emulation_thread(
 
         if !full_speed.load(Ordering::Relaxed) {
             if let Some(audio) = &audio_tx {
-                // Batch a whole frame of samples in one channel message instead
-                // of sending ~735 tiny messages per emulated frame.
-                let _ = audio.send(emu.audio_samples.clone());
-            } else {
-                thread::sleep(Duration::from_micros(16_667));
+                // The audio callback is deliberately non-blocking. If the
+                // device falls behind, drop this audio chunk instead of
+                // freezing the CPU/emulation worker on a bounded channel.
+                let _ = audio.try_send(emu.audio_samples.clone());
             }
+
+            // Pace NTSC frames against a monotonic clock whether or not an
+            // audio device is available. This avoids using queue backpressure
+            // as an accidental synchronizer. Emulated hardware events are
+            // never skipped; only wall-clock waiting is adjusted.
+            next_frame_deadline += Duration::from_micros(16_683);
+            let now = Instant::now();
+            if next_frame_deadline > now {
+                thread::sleep(next_frame_deadline - now);
+            } else if now.saturating_duration_since(next_frame_deadline) > Duration::from_millis(50) {
+                // Recover from a long stall without trying to "catch up" with
+                // a burst of frames that would make audio and input feel worse.
+                next_frame_deadline = now;
+            }
+        } else {
+            next_frame_deadline = Instant::now();
         }
 
         if let Some(frame) = emu.frame_buffer.take() {

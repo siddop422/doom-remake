@@ -88,12 +88,16 @@ impl Image {
     }
 
     pub fn current_header_info(&self) -> [u8; 8] {
-        let current_sector = &self.data[self.read_head..self.read_head + SECTOR_SIZE];
+        let Some(end) = self.read_head.checked_add(SECTOR_SIZE) else {
+            return [0; 8];
+        };
+        let Some(current_sector) = self.data.get(self.read_head..end) else {
+            return [0; 8];
+        };
 
-        // Copy of header and subheader
-        current_sector[0xC..0xC + 8]
-            .try_into()
-            .expect("header_info")
+        // Copy of header and subheader. A seek beyond the image is reported
+        // as an empty header rather than indexing outside the disc buffer.
+        current_sector[0xC..0xC + 8].try_into().unwrap_or([0; 8])
     }
 
     pub const fn seek_location(&mut self, mins: u8, secs: u8, sect: u8) {
@@ -101,7 +105,7 @@ impl Image {
         self.read_head = total_sectors * SECTOR_SIZE;
     }
 
-    pub fn advance_sector(&mut self) -> Vec<u8> {
+    pub fn advance_sector(&mut self) -> Option<Vec<u8>> {
         debug!(
             target: "cdrom",
             LBA = self.read_head / SECTOR_SIZE,
@@ -109,9 +113,10 @@ impl Image {
             "reading sector"
         );
 
-        let start = self.read_head;
-        self.read_head += SECTOR_SIZE;
-        self.data[start..self.read_head].to_vec()
+        let end = self.read_head.checked_add(SECTOR_SIZE)?;
+        let sector = self.data.get(self.read_head..end)?.to_vec();
+        self.read_head = end;
+        Some(sector)
     }
 }
 
@@ -128,4 +133,29 @@ const fn mm_ss_ff(read_head: usize) -> (u8, u8, u8) {
 fn mm_ss_ff_str(read_head: usize) -> String {
     let i = mm_ss_ff(read_head);
     format!("{:02}:{:02}:{:02}", i.0, i.1, i.2)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sector_read_returns_none_after_image_end() {
+        let payload = vec![0xA5; SECTOR_SIZE];
+        let mut image = Image::from_bytes(payload.clone());
+
+        let sector = image.advance_sector().expect("first sector should exist");
+        assert_eq!(sector, payload);
+        assert!(image.advance_sector().is_none());
+    }
+
+    #[test]
+    fn seek_past_image_does_not_panic() {
+        let mut image = Image::from_bytes(vec![0x5A; SECTOR_SIZE]);
+        image.seek_location(1, 0, 0);
+
+        assert!(image.advance_sector().is_none());
+        assert_eq!(image.current_header_info(), [0; 8]);
+    }
 }

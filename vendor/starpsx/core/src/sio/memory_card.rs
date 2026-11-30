@@ -159,14 +159,22 @@ impl MemoryCard {
     }
 
     pub fn load_sector(&mut self) {
-        let address = (self.sector_number as usize) * FRAME_SIZE;
-        self.sector_buffer
-            .copy_from_slice(&self.data[address..address + 128]);
+        let address = usize::from(self.sector_number) * FRAME_SIZE;
+        let Some(source) = self.data.get(address..address + FRAME_SIZE) else {
+            // Invalid card addresses return an empty sector; the serial
+            // protocol reports the BadSector status to the host.
+            self.sector_buffer.fill(0);
+            return;
+        };
+        self.sector_buffer.copy_from_slice(source);
     }
 
     pub fn save_sector(&mut self) {
-        let address = (self.sector_number as usize) * FRAME_SIZE;
-        self.data[address..address + 128].copy_from_slice(&self.sector_buffer);
+        let address = usize::from(self.sector_number) * FRAME_SIZE;
+        let Some(destination) = self.data.get_mut(address..address + FRAME_SIZE) else {
+            return;
+        };
+        destination.copy_from_slice(&self.sector_buffer);
         self.is_dirty = true;
     }
 
@@ -286,5 +294,34 @@ impl Command {
 
         let valid = check_byte.is_none_or(|b| b == recv);
         valid.then_some((next_state, next_idx))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_card_sector_reads_as_zero_without_panicking() {
+        let mut card = MemoryCard::from_bytes(Box::new([0xCC; 0x20000]));
+        card.sector_number = u16::MAX;
+        card.sector_buffer.fill(0xAA);
+
+        card.load_sector();
+
+        assert_eq!(card.sector_buffer, [0; 128]);
+    }
+
+    #[test]
+    fn invalid_card_sector_is_not_written() {
+        let mut card = MemoryCard::from_bytes(Box::new([0xCC; 0x20000]));
+        card.sector_number = u16::MAX;
+        card.sector_buffer.fill(0xAA);
+
+        card.save_sector();
+
+        assert!(!card.is_dirty);
+        assert!(card.data.iter().all(|byte| *byte == 0xCC));
     }
 }

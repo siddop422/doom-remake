@@ -19,6 +19,11 @@ The BIOS and commercial game files are not included.
 
 ## Performance and stability updates
 
+- The emulation worker now uses monotonic frame pacing instead of blocking on the audio queue; audio chunks are delivered non-blockingly, and emulated hardware events are never skipped to improve reported FPS.
+- CD-ROM sector reads now detect end-of-image and invalid seek positions and return a drive error rather than indexing outside the image buffer.
+- Memory-card sector access validates the requested sector before reading or writing fixed-size storage.
+- Unknown CD-ROM command codes use the controller's invalid-command error response instead of an unimplemented panic.
+
 - Audio samples are transferred in one frame-sized batch rather than hundreds of tiny channel messages per frame.
 - The frame path moves the emulator's pixel buffer instead of allocating an extra RGBA copy.
 - Low-power mode reduces display uploads to alternate frames and uses a smaller default window.
