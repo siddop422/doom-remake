@@ -1,0 +1,27 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.sidd.psx'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.sidd.psx'
+        minSdk 23
+        targetSdk 28
+        versionCode 1
+        versionName '1.0.0'
+    }
+}
+
+tasks.register('copyWebAssets', Copy) {
+    from(rootProject.projectDir.parentFile) {
+        include 'index.html'
+        include 'index-webgl2.js'
+        include 'index-webgl2.css'
+        include 'manifest.webmanifest'
+        include 'icon.svg'
+        include 'sw.js'
+    }
+    into layout.projectDirectory.dir('src/main/assets/web')
+}
+tasks.named('preBuild').configure { dependsOn tasks.named('copyWebAssets') }
