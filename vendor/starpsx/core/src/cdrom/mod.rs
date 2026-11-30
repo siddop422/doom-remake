@@ -288,6 +288,7 @@ impl CdRom {
             0x08 => cdrom.stop(),
             0x09 => cdrom.pause(),
             0x0A => cdrom.init(),
+            0x0B => cdrom.mute(),
             0x0C => cdrom.demute(),
             0x0D => cdrom.set_filter(),
             0x0E => cdrom.setmode(),

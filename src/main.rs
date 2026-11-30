@@ -63,7 +63,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(card_path: PathBuf, audio_tx: Option<Sender<[i16; 2]>>) -> Self {
+    fn new(card_path: PathBuf, audio_tx: Option<Sender<Vec<[i16; 2]>>>) -> Self {
         let (command_tx, command_rx) = channel::unbounded();
         let (frame_tx, frame_rx) = channel::bounded(1);
         let (status_tx, status_rx) = channel::bounded(4);
