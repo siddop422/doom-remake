@@ -19,7 +19,7 @@ This build does not promise support for every disc/container format. CHD/PBP sup
 
 ## Features
 
-- JavaScript PS1 emulation engine with WebGL 2 rendering.
+- JavaScript PS1 emulation engine with WebGL 2 and optional experimental WebGPU rendering. WebGL 2 is the recommended compatibility backend.
 - Keyboard, gamepad and mobile touch controls.
 - Save states and two virtual memory cards.
 - Q1/Q2/Q4 render quality, texture and sprite filtering, FMV/screen filters, TV effect and ambilight options.
