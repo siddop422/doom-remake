@@ -1593,34 +1593,60 @@ fn run_native_with_renderer(renderer: eframe::Renderer, preferences: UiPreferenc
 fn main() -> eframe::Result {
     install_panic_file_logger();
     let preferences = load_ui_preferences(&app_data_dir().join("settings.ini"));
-    if preferences.use_vulkan {
-        // Configure WGPU before it initializes. If Vulkan fails, the startup
-        // code below retries with the native OpenGL presenter.
+    let (primary, fallback) = if preferences.use_vulkan {
+        (eframe::Renderer::Wgpu, eframe::Renderer::Glow)
+    } else {
+        (eframe::Renderer::Glow, eframe::Renderer::Wgpu)
+    };
+
+    // Never let a stale/broken renderer preference prevent the app from
+    // opening. Try the selected backend first, then the other supported one.
+    if matches!(primary, eframe::Renderer::Wgpu) {
         unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
-        write_diagnostic_log("Starting SIDD PSX with WGPU/Vulkan output.");
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_native_with_renderer(eframe::Renderer::Wgpu, preferences)
-        }));
-        match attempt {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => {
-                write_diagnostic_log(&format!("WGPU startup failed: {error}. Retrying with OpenGL."));
-                run_native_with_renderer(eframe::Renderer::Glow, preferences)
+    }
+    write_diagnostic_log(&format!("Starting SIDD PSX. Preferred renderer: {primary:?}."));
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_native_with_renderer(primary, preferences)
+    }));
+
+    match first {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            write_diagnostic_log(&format!("Preferred renderer failed: {error}. Trying {fallback:?}."));
+            if matches!(fallback, eframe::Renderer::Wgpu) {
+                unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
             }
-            Err(payload) => {
-                write_diagnostic_log(&format!("WGPU startup panicked: {}. Retrying with OpenGL.", panic_reason(payload.as_ref())));
-                run_native_with_renderer(eframe::Renderer::Glow, preferences)
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_native_with_renderer(fallback, preferences)
+            })) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(fallback_error)) => {
+                    write_diagnostic_log(&format!("Fallback renderer also failed: {fallback_error}."));
+                    panic!("SIDD PSX could not initialize either graphics backend. See startup.log in %LOCALAPPDATA%\\SIDD PSX.");
+                }
+                Err(payload) => {
+                    write_diagnostic_log(&format!("Fallback renderer panicked: {}", panic_reason(payload.as_ref())));
+                    std::panic::resume_unwind(payload)
+                }
             }
         }
-    } else {
-        write_diagnostic_log("Starting SIDD PSX with OpenGL output.");
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_native_with_renderer(eframe::Renderer::Glow, preferences)
-        })) {
-            Ok(result) => result,
-            Err(payload) => {
-                write_diagnostic_log(&format!("OpenGL startup panicked: {}", panic_reason(payload.as_ref())));
-                std::panic::resume_unwind(payload)
+        Err(payload) => {
+            write_diagnostic_log(&format!("Preferred renderer panicked: {}. Trying {fallback:?}.", panic_reason(payload.as_ref())));
+            if matches!(fallback, eframe::Renderer::Wgpu) {
+                unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
+            }
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_native_with_renderer(fallback, preferences)
+            })) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => {
+                    write_diagnostic_log(&format!("Fallback renderer failed: {error}."));
+                    panic!("SIDD PSX could not initialize either graphics backend. See startup.log in %LOCALAPPDATA%\\SIDD PSX.");
+                }
+                Err(fallback_payload) => {
+                    write_diagnostic_log(&format!("Fallback renderer panicked: {}", panic_reason(fallback_payload.as_ref())));
+                    std::panic::resume_unwind(fallback_payload)
+                }
             }
         }
     }
