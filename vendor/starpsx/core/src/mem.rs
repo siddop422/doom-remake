@@ -12,6 +12,25 @@ use crate::sio;
 use crate::spu;
 use crate::timers;
 
+#[inline(always)]
+fn read_le<const WIDTH: usize>(bytes: &[u8], addr: usize) -> u32 {
+    match WIDTH {
+        1 => u32::from(bytes[addr]),
+        2 => u32::from(u16::from_le_bytes([bytes[addr], bytes[addr + 1]])),
+        4 => u32::from_le_bytes([
+            bytes[addr],
+            bytes[addr + 1],
+            bytes[addr + 2],
+            bytes[addr + 3],
+        ]),
+        _ => {
+            let mut buffer = [0u8; 4];
+            buffer[..WIDTH].copy_from_slice(&bytes[addr..addr + WIDTH]);
+            u32::from_le_bytes(buffer)
+        }
+    }
+}
+
 pub mod bios {
 
     pub const PADDR_START: u32 = 0x1FC0_0000;
@@ -28,11 +47,7 @@ pub mod bios {
 
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr - PADDR_START) as usize;
-            let mut buffer = [0u8; 4];
-
-            buffer[..WIDTH].copy_from_slice(&self.bytes[addr..addr + WIDTH]);
-
-            u32::from_le_bytes(buffer)
+            read_le(&self.bytes[..], addr)
         }
     }
 }
@@ -56,11 +71,7 @@ pub mod ram {
     impl Ram {
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr & 0x1FF_FFF) as usize;
-            let mut buffer = [0u8; 4];
-
-            buffer[..WIDTH].copy_from_slice(&self.bytes[addr..addr + WIDTH]);
-
-            u32::from_le_bytes(buffer)
+            read_le(&self.bytes[..], addr)
         }
 
         pub fn write<const WIDTH: usize>(&mut self, addr: u32, val: u32) {
@@ -91,11 +102,7 @@ pub mod scratch {
     impl Scratch {
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr - PADDR_START) as usize;
-            let mut buffer = [0u8; 4];
-
-            buffer[..WIDTH].copy_from_slice(&self.bytes[addr..addr + WIDTH]);
-
-            u32::from_le_bytes(buffer)
+            read_le(&self.bytes[..], addr)
         }
 
         pub fn write<const WIDTH: usize>(&mut self, addr: u32, val: u32) {
@@ -133,6 +140,22 @@ impl System {
             bios::PADDR_START..bios::PADDR_END => self.bios.read::<4>(addr),
             scratch::PADDR_START..scratch::PADDR_END => self.scratch.read::<4>(addr),
             _ => 0xFFFF_FFFF,
+        }
+    }
+
+    /// Fast path for frequently executed instructions in RAM, BIOS and scratchpad.
+    /// Memory-mapped fetches keep the normal bus behavior.
+    #[inline(always)]
+    pub fn read_instruction(&mut self, addr: u32) -> Result<u32, Exception> {
+        if !addr.is_multiple_of(4) {
+            return Err(Exception::LoadAddressError(addr));
+        }
+        let physical = mask_region(addr);
+        match physical {
+            ram::PADDR_START..ram::PADDR_END => Ok(self.ram.read::<4>(physical)),
+            bios::PADDR_START..bios::PADDR_END => Ok(self.bios.read::<4>(physical)),
+            scratch::PADDR_START..scratch::PADDR_END => Ok(self.scratch.read::<4>(physical)),
+            _ => self.read::<4>(physical),
         }
     }
 

@@ -13,17 +13,26 @@ Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/release
 1. Open **System → Load BIOS…** and select a legally dumped 512 KiB PlayStation BIOS.
 2. Choose **System → Load Game…** and open one of your own PS1 games.
 3. For multi-track discs, select the `.cue` file with its referenced track files in the same folder. Single-file raw `.bin` / `.img` / `.mdf` images and 2048-byte `.iso` images are supported. ISO sectors are wrapped into raw CD sectors before loading.
-4. Use **Settings → Low-power display** on slower PCs. It skips alternate frontend display uploads; the emulation core still executes every frame.
+4. Use **Settings → Low-power display** on slower PCs. It skips alternate frontend display uploads; the emulation core still executes every frame. Turbo speed is configurable in Settings; F4 toggles between normal pacing and unthrottled mode.
 
 The BIOS and commercial game files are not included.
 
 ## Display and performance controls
 
-Open **Settings → Display & Performance…** to change the actual desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`.
+Open **Settings → Display & Performance…** to change the desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, choose the desktop output renderer (OpenGL or Vulkan), toggle VSync, prioritize the Windows emulation thread, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`. Graphics renderer and VSync changes require restarting the app. **OpenGL/Vulkan here are desktop presentation backends, not alternate PS1 hardware renderers.**
 
 Normal presentation is now the default: low-power mode is OFF at first launch, so the frontend no longer silently displays only every other frame. The performance meter reports the measured time spent emulating one frame and its approximate percentage of the 60 Hz target. A value below 100% means the current core cannot keep up with real-time speed.
 
 **Important:** these are desktop output-size/scaling controls. The emulator still uses the PS1's native framebuffer; true 2×/4× internal 3D upscaling needs a different GPU renderer and is not claimed here.
+
+## Performance, graphics and controller settings
+
+- The MIPS interpreter now commits only GPRs written by an instruction rather than copying all 32 registers after every instruction; common RAM/BIOS/scratchpad instruction fetches and fixed-width reads use shorter paths.
+- BIOS TTY output is checked only when execution reaches the relevant A0/B0 vectors, not after every instruction.
+- On Windows, the dedicated emulation thread can request above-normal scheduler priority. This may reduce scheduling delays, but it does not overclock the CPU or parallelize a sequential MIPS instruction stream.
+- Speed options: 1×, 1.25×, 1.5×, 2×, 3× and unthrottled. Turbo/unthrottled modes mute audio and only change wall-clock pacing; they do not reduce the time needed to execute one emulated frame.
+- The desktop output renderer can be selected between OpenGL (Glow) and Vulkan (wgpu). VSync is configurable. These renderers draw the desktop app/game image only; the PS1 GPU still uses the current CPU software renderer.
+- Controller settings include analog-stick deadzone and independent left/right Y-axis inversion. Keyboard bindings remain listed under Help → Controls.
 
 ## Performance and stability updates
 
@@ -47,7 +56,7 @@ These guardrails improve stability and let some games progress further, but plac
 
 ## Controls
 
-Arrow keys = D-pad; K/L = Cross/Circle; I/J = Triangle/Square; Q/E = L1/R1; 1/3 = L2/R2; Backspace = Select; Enter = Start; F3 = Pause; F4 = Full Speed; Tab = toggle analog mode. USB gamepads are supported.
+Arrow keys = D-pad; K/L = Cross/Circle; I/J = Triangle/Square; Q/E = L1/R1; 1/3 = L2/R2; Backspace = Select; Enter = Start; F3 = Pause; F4 = Full Speed; Tab = toggle analog mode. USB gamepads are supported. Open **Settings → Controller Settings…** for stick deadzone and axis inversion.
 
 ## Build from source
 

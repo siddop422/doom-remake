@@ -237,10 +237,10 @@ impl Cpu {
         let lhs = system.cpu.regs[rs] as i32;
         let rhs = system.cpu.regs[rt] as i32;
 
-        system.cpu.regd[rd] = match lhs.checked_add(rhs) {
+        system.cpu.write_reg(rd, match lhs.checked_add(rhs) {
             Some(v) => v as u32,
             None => return Err(Exception::Overflow),
-        };
+        });
         Ok(())
     }
 
@@ -253,7 +253,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = lhs.wrapping_add(rhs);
+        system.cpu.write_reg(rd, lhs.wrapping_add(rhs));
     }
 
     /// rd = rs - rt (overflow trap)
@@ -265,10 +265,10 @@ impl Cpu {
         let lhs = system.cpu.regs[rs] as i32;
         let rhs = system.cpu.regs[rt] as i32;
 
-        system.cpu.regd[rd] = match lhs.checked_sub(rhs) {
+        system.cpu.write_reg(rd, match lhs.checked_sub(rhs) {
             Some(v) => v as u32,
             None => return Err(Exception::Overflow),
-        };
+        });
 
         Ok(())
     }
@@ -282,7 +282,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = lhs.wrapping_sub(rhs);
+        system.cpu.write_reg(rd, lhs.wrapping_sub(rhs));
     }
 
     /// rd = rs + imm (overflow trap)
@@ -294,10 +294,10 @@ impl Cpu {
         let lhs = system.cpu.regs[rs] as i32;
         let rhs = im as i32;
 
-        system.cpu.regd[rt] = match lhs.checked_add(rhs) {
+        system.cpu.write_reg(rt, match lhs.checked_add(rhs) {
             Some(v) => v as u32,
             None => return Err(Exception::Overflow),
-        };
+        });
         Ok(())
     }
 
@@ -310,7 +310,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = im as i32;
 
-        system.cpu.regd[rt] = lhs.wrapping_add_signed(rhs);
+        system.cpu.write_reg(rt, lhs.wrapping_add_signed(rhs));
     }
 
     /// rd = rs < rt
@@ -322,7 +322,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs] as i32;
         let rhs = system.cpu.regs[rt] as i32;
 
-        system.cpu.regd[rd] = u32::from(lhs < rhs);
+        system.cpu.write_reg(rd, u32::from(lhs < rhs));
     }
 
     /// rd = rs < rt (unsigned)
@@ -334,7 +334,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = u32::from(lhs < rhs);
+        system.cpu.write_reg(rd, u32::from(lhs < rhs));
     }
 
     /// rd = rs < imm
@@ -346,7 +346,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs] as i32;
         let rhs = im as i32;
 
-        system.cpu.regd[rt] = u32::from(lhs < rhs);
+        system.cpu.write_reg(rt, u32::from(lhs < rhs));
     }
 
     /// rd = rs < imm (unsigned)
@@ -358,7 +358,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = im;
 
-        system.cpu.regd[rt] = u32::from(lhs < rhs);
+        system.cpu.write_reg(rt, u32::from(lhs < rhs));
     }
 
     /// rd = rs AND rt
@@ -370,7 +370,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = lhs & rhs;
+        system.cpu.write_reg(rd, lhs & rhs);
     }
 
     /// rd = rs OR rt
@@ -382,7 +382,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = lhs | rhs;
+        system.cpu.write_reg(rd, lhs | rhs);
     }
 
     /// rd = rs XOR rt
@@ -394,7 +394,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = lhs ^ rhs;
+        system.cpu.write_reg(rd, lhs ^ rhs);
     }
 
     /// rd = 0xFFFFFFFF XOR (rs OR rt)
@@ -406,7 +406,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = system.cpu.regs[rt];
 
-        system.cpu.regd[rd] = 0xFFFF_FFFF ^ (lhs | rhs);
+        system.cpu.write_reg(rd, 0xFFFF_FFFF ^ (lhs | rhs));
     }
 
     /// rt = rs AND imm
@@ -418,7 +418,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = im;
 
-        system.cpu.regd[rt] = lhs & rhs;
+        system.cpu.write_reg(rt, lhs & rhs);
     }
 
     /// rt = rs OR imm
@@ -430,7 +430,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = im;
 
-        system.cpu.regd[rt] = lhs | rhs;
+        system.cpu.write_reg(rt, lhs | rhs);
     }
 
     /// rt = rs XOR imm
@@ -442,7 +442,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rs];
         let rhs = im;
 
-        system.cpu.regd[rt] = lhs ^ rhs;
+        system.cpu.write_reg(rt, lhs ^ rhs);
     }
 
     /// rd = rt SHL (rs AND 1Fh)
@@ -454,7 +454,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt];
         let rhs = system.cpu.regs[rs];
 
-        system.cpu.regd[rd] = lhs << (rhs & 0x1F);
+        system.cpu.write_reg(rd, lhs << (rhs & 0x1F));
     }
 
     /// rd = rt SHR (rs AND 1Fh)
@@ -466,7 +466,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt];
         let rhs = system.cpu.regs[rs];
 
-        system.cpu.regd[rd] = lhs >> (rhs & 0x1F);
+        system.cpu.write_reg(rd, lhs >> (rhs & 0x1F));
     }
 
     /// rd = rt SAR (rs AND 1Fh)
@@ -478,7 +478,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt] as i32;
         let rhs = system.cpu.regs[rs];
 
-        system.cpu.regd[rd] = lhs.wrapping_shr(rhs) as u32;
+        system.cpu.write_reg(rd, lhs.wrapping_shr(rhs) as u32);
     }
 
     /// rd = rt SHL imm
@@ -490,7 +490,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt];
         let rhs = im;
 
-        system.cpu.regd[rd] = lhs.wrapping_shl(rhs);
+        system.cpu.write_reg(rd, lhs.wrapping_shl(rhs));
     }
 
     /// rd = rt SHR imm
@@ -502,7 +502,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt];
         let rhs = im;
 
-        system.cpu.regd[rd] = lhs.unbounded_shr(rhs);
+        system.cpu.write_reg(rd, lhs.unbounded_shr(rhs));
     }
 
     /// rd = rt SAR imm
@@ -514,7 +514,7 @@ impl Cpu {
         let lhs = system.cpu.regs[rt] as i32;
         let rhs = im;
 
-        system.cpu.regd[rd] = lhs.unbounded_shr(rhs) as u32;
+        system.cpu.write_reg(rd, lhs.unbounded_shr(rhs) as u32);
     }
 
     /// rt = imm << 16
@@ -522,7 +522,7 @@ impl Cpu {
         let rt = instr.rt();
         let im = instr.imm16();
 
-        system.cpu.regd[rt] = im << 16;
+        system.cpu.write_reg(rt, im << 16);
     }
 
     /// hi:lo = rs * rt (signed)
@@ -591,13 +591,13 @@ impl Cpu {
     /// Move from hi
     pub fn mfhi(system: &mut System, instr: Instruction) {
         let rd = instr.rd();
-        system.cpu.regd[rd] = system.cpu.hi;
+        system.cpu.write_reg(rd, system.cpu.hi);
     }
 
     /// Move from lo
     pub fn mflo(system: &mut System, instr: Instruction) {
         let rd = instr.rd();
-        system.cpu.regd[rd] = system.cpu.lo;
+        system.cpu.write_reg(rd, system.cpu.lo);
     }
 
     /// Move to hi
@@ -627,7 +627,7 @@ impl Cpu {
         let im = instr.imm26();
         let addr = (system.cpu.pc & 0xF000_0000) + (im << 2);
 
-        system.cpu.regd[31] = system.cpu.pc.wrapping_add(8);
+        system.cpu.write_reg(31, system.cpu.pc.wrapping_add(8));
         system.cpu.delayed_branch = Some(addr);
     }
 
@@ -645,7 +645,7 @@ impl Cpu {
         let rd = instr.rd();
         let addr = system.cpu.regs[rs];
 
-        system.cpu.regd[rd] = system.cpu.pc.wrapping_add(8);
+        system.cpu.write_reg(rd, system.cpu.pc.wrapping_add(8));
         system.cpu.delayed_branch = Some(addr);
     }
 
@@ -683,7 +683,7 @@ impl Cpu {
 
         let cond = ((system.cpu.regs[rs] as i32) < 0) ^ ge;
         if al {
-            system.cpu.regd[31] = system.cpu.pc.wrapping_add(8);
+            system.cpu.write_reg(31, system.cpu.pc.wrapping_add(8));
         }
         if cond {
             let addr = system.cpu.pc.wrapping_add((im << 2).wrapping_add(4));

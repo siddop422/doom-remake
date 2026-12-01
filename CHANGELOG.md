@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- Reduce MIPS interpreter overhead with sparse GPR write-back, faster common instruction fetches, direct fixed-width memory reads and conditional BIOS TTY checks.
+- Add an optional Windows above-normal scheduling priority for the dedicated emulation thread.
+- Add 1×, 1.25×, 1.5×, 2×, 3× and unthrottled speed controls; turbo modes mute audio.
+- Add selectable OpenGL (Glow) and Vulkan (wgpu) desktop output backends and a VSync preference.
+- Add controller stick deadzone and independent left/right Y-axis inversion settings.
+- Keep the existing 20 MiB executable size gate; Vulkan/OpenGL do not replace the current PS1 software GPU renderer.
+
 ## 0.2.2
 
 - Add a dedicated Display & Performance settings window with working window-size selection from 640×480 to 1366×768.
