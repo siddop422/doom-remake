@@ -593,7 +593,7 @@ fn axis_byte(value: f32, invert: bool) -> u8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BindingKind { Keyboard, Gamepad }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ControllerMapping {
     keyboard: [Option<egui::Key>; 16],
     gamepad: [Option<PadButton>; 16],
@@ -748,7 +748,7 @@ fn paint_psx_button_icon(ui: &mut egui::Ui, index: usize) {
         _ => Color32::from_rgb(155, 91, 181),
     };
     painter.circle_filled(rect.center(), 14.0, color);
-    painter.circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.4, Color32::from_rgb(215, 224, 238)));
+    painter.circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.4_f32, Color32::from_rgb(215, 224, 238)));
     let glyph = match index {
         0 => "SEL", 1 => "L3", 2 => "R3", 3 => "▶",
         4 => "↑", 5 => "→", 6 => "↓", 7 => "←",
@@ -1363,11 +1363,13 @@ impl eframe::App for SIDDPSX {
 
 
         if self.controller_settings_open {
+            // Use a local open flag so this closure can safely mutate controller settings.
+            let mut controller_window_open = self.controller_settings_open;
             let old_deadzone = self.preferences.controller_deadzone;
             let old_invert_left_y = self.preferences.invert_left_y;
             let old_invert_right_y = self.preferences.invert_right_y;
             egui::Window::new("Controller Mapping & Presets")
-                .open(&mut self.controller_settings_open)
+                .open(&mut controller_window_open)
                 .resizable(true)
                 .default_size(egui::vec2(700.0, 650.0))
                 .show(ctx, |ui| {
@@ -1500,6 +1502,7 @@ impl eframe::App for SIDDPSX {
                     ui.checkbox(&mut self.analog_mode, "Enable analog controller mode");
                     ui.label("Button icons are drawn using egui vector shapes and text. No image assets are loaded.");
                 });
+            self.controller_settings_open = controller_window_open;
             if self.preferences.controller_deadzone != old_deadzone
                 || self.preferences.invert_left_y != old_invert_left_y
                 || self.preferences.invert_right_y != old_invert_right_y
