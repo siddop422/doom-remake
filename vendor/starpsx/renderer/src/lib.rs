@@ -77,9 +77,18 @@ impl Renderer {
 
     /// Return a completed frame from the frontend for reuse.
     pub fn recycle_frame_buffer(&mut self, frame: FrameBuffer) {
-        if self.frame_pool.len() < 3 {
-            self.frame_pool.push(frame);
+        let matching = self.frame_pool.iter().filter(|existing| {
+            existing.resolution == frame.resolution && existing.is_interlaced == frame.is_interlaced
+        }).count();
+        if matching >= 2 {
+            return;
         }
+        // Keep a few buffers for each active display size without letting
+        // old games/resolutions grow memory use indefinitely.
+        if self.frame_pool.len() >= 8 {
+            self.frame_pool.remove(0);
+        }
+        self.frame_pool.push(frame);
     }
 
     pub fn change_resolution(&mut self, width: u16, height: u16) {
