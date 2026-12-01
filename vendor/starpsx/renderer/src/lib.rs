@@ -234,12 +234,18 @@ impl Renderer {
             self.frame.rgba[starting_row..].fill(Color::BLACK);
         }
 
-        let replacement = self.take_frame_buffer(
-            self.frame.resolution[0],
-            self.frame.resolution[1],
-            self.frame.is_interlaced,
-        );
-        std::mem::replace(&mut self.frame, replacement)
+        if interlaced {
+            // The opposite field belongs to the previous frame; keep the
+            // canonical field history for 480i instead of recycling stale rows.
+            self.frame.clone()
+        } else {
+            let replacement = self.take_frame_buffer(
+                self.frame.resolution[0],
+                self.frame.resolution[1],
+                self.frame.is_interlaced,
+            );
+            std::mem::replace(&mut self.frame, replacement)
+        }
     }
 
     #[must_use]
