@@ -1228,7 +1228,7 @@ fn main() -> eframe::Result {
     let preferences = load_ui_preferences(&app_data_dir().join("settings.ini"));
     if preferences.use_vulkan {
         // SAFETY: the environment is configured before eframe/wgpu starts worker threads.
-        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan"); }
+        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
     }
     let renderer = if preferences.use_vulkan {
         eframe::Renderer::Wgpu
