@@ -671,6 +671,7 @@ fn pad_button_from_name(name: &str) -> Option<PadButton> {
         "RightTrigger" => PadButton::RightTrigger, "RightTrigger2" => PadButton::RightTrigger2,
         "Select" => PadButton::Select, "Start" => PadButton::Start,
         "Mode" => PadButton::Mode,
+        "Unknown" => PadButton::Unknown,
         "LeftThumb" => PadButton::LeftThumb, "RightThumb" => PadButton::RightThumb,
         "DPadUp" => PadButton::DPadUp, "DPadDown" => PadButton::DPadDown,
         "DPadLeft" => PadButton::DPadLeft, "DPadRight" => PadButton::DPadRight,
@@ -1548,6 +1549,25 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_mapping_preset_round_trips() {
+        let mut mapping = ControllerMapping::default();
+        mapping.keyboard[0] = None;
+        mapping.keyboard[12] = Some(egui::Key::F);
+        mapping.gamepad[12] = Some(PadButton::C);
+        mapping.gamepad[15] = Some(PadButton::Unknown);
+
+        let encoded = serialize_controller_mapping(mapping);
+        let decoded = parse_controller_mapping(&encoded).expect("preset should parse");
+        assert_eq!(decoded, mapping);
+    }
+
+    #[test]
+    fn controller_preset_rejects_unknown_mapping_names() {
+        let invalid = "SIDD-PSX-CONTROLLER|1\nkeyboard.0=NotARealKey\n";
+        assert!(parse_controller_mapping(invalid).is_err());
+    }
 
     #[test]
     fn audio_reader_preserves_partial_chunk_between_callbacks() {
