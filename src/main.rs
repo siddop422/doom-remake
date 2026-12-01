@@ -961,6 +961,16 @@ impl SIDDPSX {
                     }
                 }
                 EventType::ButtonReleased(button, _) => self.gamepad_buttons.retain(|pressed| *pressed != button),
+                EventType::ButtonChanged(button, value, _) => {
+                    if value > 0.5 {
+                        if !self.gamepad_buttons.contains(&button) { self.gamepad_buttons.push(button); }
+                    } else {
+                        self.gamepad_buttons.retain(|pressed| *pressed != button);
+                    }
+                }
+                EventType::ButtonRepeated(button, _) => {
+                    if !self.gamepad_buttons.contains(&button) { self.gamepad_buttons.push(button); }
+                }
                 EventType::AxisChanged(PadAxis::LeftStickX, value, _) => self.left_axis.0 = value,
                 EventType::AxisChanged(PadAxis::LeftStickY, value, _) => self.left_axis.1 = value,
                 EventType::AxisChanged(PadAxis::RightStickX, value, _) => self.right_axis.0 = value,
