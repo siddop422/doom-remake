@@ -19,6 +19,92 @@ const CARD_SIZE: usize = 0x20000;
 const AUDIO_RATE: u32 = 44_100;
 const RAW_SECTOR_SIZE: usize = 2_352;
 const ISO_SECTOR_SIZE: usize = 2_048;
+const WINDOW_SIZES: [(u32, u32); 6] = [
+    (640, 480),
+    (800, 600),
+    (960, 720),
+    (1024, 768),
+    (1280, 720),
+    (1366, 768),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+struct UiPreferences {
+    window_width: u32,
+    window_height: u32,
+    keep_aspect: bool,
+    integer_scale: bool,
+    low_power_display: bool,
+    show_performance: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            window_width: 800,
+            window_height: 600,
+            keep_aspect: true,
+            integer_scale: false,
+            // Do not silently halve presentation to 30 FPS on first launch.
+            low_power_display: false,
+            show_performance: true,
+        }
+    }
+}
+
+fn app_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("SIDD PSX")
+}
+
+fn load_ui_preferences(path: &Path) -> UiPreferences {
+    let mut prefs = UiPreferences::default();
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return prefs;
+    };
+
+    for line in contents.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "window_width" => {
+                if let Ok(width) = value.trim().parse::<u32>() {
+                    prefs.window_width = width.clamp(640, 1366);
+                }
+            }
+            "window_height" => {
+                if let Ok(height) = value.trim().parse::<u32>() {
+                    prefs.window_height = height.clamp(480, 768);
+                }
+            }
+            "keep_aspect" => prefs.keep_aspect = value.trim() != "false",
+            "integer_scale" => prefs.integer_scale = value.trim() == "true",
+            "low_power_display" => prefs.low_power_display = value.trim() == "true",
+            "show_performance" => prefs.show_performance = value.trim() != "false",
+            _ => {}
+        }
+    }
+
+    prefs
+}
+
+fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
+    let contents = format!(
+        "window_width={}\nwindow_height={}\nkeep_aspect={}\ninteger_scale={}\nlow_power_display={}\nshow_performance={}\n",
+        prefs.window_width,
+        prefs.window_height,
+        prefs.keep_aspect,
+        prefs.integer_scale,
+        prefs.low_power_display,
+        prefs.show_performance
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, contents);
+}
 
 #[derive(Clone)]
 struct FramePacket {
@@ -60,10 +146,15 @@ struct Worker {
     full_speed: Arc<AtomicBool>,
     show_vram: Arc<AtomicBool>,
     low_power: Arc<AtomicBool>,
+    frame_work_us: Arc<AtomicU64>,
 }
 
 impl Worker {
-    fn new(card_path: PathBuf, audio_tx: Option<Sender<Vec<[i16; 2]>>>) -> Self {
+    fn new(
+        card_path: PathBuf,
+        audio_tx: Option<Sender<Vec<[i16; 2]>>>,
+        low_power_default: bool,
+    ) -> Self {
         let (command_tx, command_rx) = channel::unbounded();
         let (frame_tx, frame_rx) = channel::bounded(1);
         let (status_tx, status_rx) = channel::bounded(4);
@@ -71,13 +162,15 @@ impl Worker {
         let paused = Arc::new(AtomicBool::new(true));
         let full_speed = Arc::new(AtomicBool::new(false));
         let show_vram = Arc::new(AtomicBool::new(false));
-        let low_power = Arc::new(AtomicBool::new(true));
+        let low_power = Arc::new(AtomicBool::new(low_power_default));
+        let frame_work_us = Arc::new(AtomicU64::new(0));
 
         let worker_pad = Arc::clone(&pad);
         let worker_paused = Arc::clone(&paused);
         let worker_full_speed = Arc::clone(&full_speed);
         let worker_show_vram = Arc::clone(&show_vram);
         let worker_low_power = Arc::clone(&low_power);
+        let worker_frame_work_us = Arc::clone(&frame_work_us);
 
         thread::Builder::new()
             .name("sidd-psx-emulation".into())
@@ -90,6 +183,7 @@ impl Worker {
                     worker_full_speed,
                     worker_show_vram,
                     worker_low_power,
+                    worker_frame_work_us,
                     status_tx,
                     audio_tx,
                     card_path,
@@ -106,6 +200,7 @@ impl Worker {
             full_speed,
             show_vram,
             low_power,
+            frame_work_us,
         }
     }
 
@@ -144,6 +239,7 @@ fn emulation_thread(
     full_speed: Arc<AtomicBool>,
     show_vram: Arc<AtomicBool>,
     low_power: Arc<AtomicBool>,
+    frame_work_us: Arc<AtomicU64>,
     status_tx: Sender<String>,
     audio_tx: Option<Sender<Vec<[i16; 2]>>>,
     card_path: PathBuf,
@@ -184,11 +280,18 @@ fn emulation_thread(
         gamepad.set_analog_mode(input.analog);
         gamepad.set_stick_axis(input.left, input.right);
 
+        // Measure actual core execution time (excluding frontend sleep). This
+        // exposes whether the interpreter can sustain the PS1's target rate.
+        let frame_started = Instant::now();
+        let frame_result = catch_unwind(AssertUnwindSafe(|| {
+            emu.run_frame(show_vram.load(Ordering::Relaxed));
+        }));
+        let work_micros = frame_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        frame_work_us.store(work_micros, Ordering::Relaxed);
+
         // Catch core panics (unsupported operations, malformed DMA, bad disc
         // data) so one game cannot terminate the entire desktop application.
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
-            emu.run_frame(show_vram.load(Ordering::Relaxed));
-        })) {
+        if let Err(payload) = frame_result {
             let reason = panic_reason(payload.as_ref());
             let _ = status_tx.try_send(format!("Emulation stopped safely: {reason}"));
             system = None;
@@ -430,6 +533,8 @@ struct SIDDPSX {
     bios: Option<Box<[u8; BIOS_SIZE]>>,
     bios_path_file: PathBuf,
     card_path: PathBuf,
+    preferences_path: PathBuf,
+    preferences: UiPreferences,
     current_game: Option<PathBuf>,
     status: String,
     texture: Option<TextureHandle>,
@@ -441,17 +546,18 @@ struct SIDDPSX {
     analog_mode: bool,
     about_open: bool,
     controls_open: bool,
+    settings_open: bool,
     fullscreen: bool,
 }
 
 impl SIDDPSX {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let app_dir = dirs::data_local_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("SIDD PSX");
+        let app_dir = app_data_dir();
         let _ = std::fs::create_dir_all(&app_dir);
         let card_path = app_dir.join("memory_cards").join("Card1.mcd");
         let bios_path_file = app_dir.join("bios_path.txt");
+        let preferences_path = app_dir.join("settings.ini");
+        let preferences = load_ui_preferences(&preferences_path);
 
         let saved_bios_path = std::fs::read_to_string(&bios_path_file).ok().map(PathBuf::from);
         let bios = saved_bios_path.as_deref().and_then(|path| load_bios(path).ok());
@@ -461,7 +567,11 @@ impl SIDDPSX {
             Some((stream, sender)) => (Some(stream), Some(sender)),
             None => (None, None),
         };
-        let worker = Worker::new(card_path.clone(), audio_tx);
+        let worker = Worker::new(
+            card_path.clone(),
+            audio_tx,
+            preferences.low_power_display,
+        );
 
         let status = if bios.is_some() {
             "BIOS loaded — choose a game from System → Load Game".to_string()
@@ -474,6 +584,8 @@ impl SIDDPSX {
             bios,
             bios_path_file,
             card_path,
+            preferences_path,
+            preferences,
             current_game: None,
             status,
             texture: None,
@@ -485,6 +597,7 @@ impl SIDDPSX {
             analog_mode: false,
             about_open: false,
             controls_open: false,
+            settings_open: false,
             fullscreen: false,
         }
     }
@@ -545,6 +658,10 @@ impl SIDDPSX {
             Ok(Err(error)) => self.status = format!("Could not start game: {error:#}"),
             Err(payload) => self.status = format!("Game load stopped safely: {}", panic_reason(payload.as_ref())),
         }
+    }
+
+    fn save_preferences(&self) {
+        save_ui_preferences(&self.preferences_path, self.preferences);
     }
 
     fn stop(&mut self) {
@@ -700,6 +817,11 @@ impl eframe::App for SIDDPSX {
                 });
 
                 ui.menu_button("Settings", |ui| {
+                    if ui.button("Display & Performance…").clicked() {
+                        self.settings_open = true;
+                        ui.close();
+                    }
+                    ui.separator();
                     let mut full_speed = self.worker.full_speed.load(Ordering::Relaxed);
                     if ui.checkbox(&mut full_speed, "Full Speed (mute audio)").changed() {
                         self.worker.full_speed.store(full_speed, Ordering::Relaxed);
@@ -712,6 +834,8 @@ impl eframe::App for SIDDPSX {
                     let mut low_power = self.worker.low_power.load(Ordering::Relaxed);
                     if ui.checkbox(&mut low_power, "Low-power display (skip alternate frames)").changed() {
                         self.worker.low_power.store(low_power, Ordering::Relaxed);
+                        self.preferences.low_power_display = low_power;
+                        self.save_preferences();
                     }
                     ui.checkbox(&mut self.analog_mode, "Analog controller mode");
                     if ui.button("Fullscreen").clicked() {
@@ -741,12 +865,19 @@ impl eframe::App for SIDDPSX {
                 ui.centered_and_justified(|ui| {
                     if let Some(texture) = &self.texture {
                         let available = ui.available_size();
-                        let aspect = texture.size()[0] as f32 / texture.size()[1] as f32;
+                        let source = texture.size();
+                        let source_size = egui::vec2(source[0] as f32, source[1] as f32);
                         let mut size = available;
-                        if size.x / size.y > aspect {
-                            size.x = size.y * aspect;
-                        } else {
-                            size.y = size.x / aspect;
+                        if self.preferences.keep_aspect {
+                            let fit = (available.x / source_size.x)
+                                .min(available.y / source_size.y)
+                                .max(0.05);
+                            let scale = if self.preferences.integer_scale && fit >= 1.0 {
+                                fit.floor()
+                            } else {
+                                fit
+                            };
+                            size = source_size * scale;
                         }
                         let image = egui::Image::from_texture(
                             egui::load::SizedTexture::new(texture.id(), size),
@@ -780,8 +911,98 @@ impl eframe::App for SIDDPSX {
                     ui.separator();
                     ui.colored_label(Color32::YELLOW, "AUDIO DEVICE UNAVAILABLE");
                 }
+                if self.preferences.show_performance {
+                    let work_us = self.worker.frame_work_us.load(Ordering::Relaxed);
+                    if work_us > 0 {
+                        let target_us = 16_667.0_f32;
+                        let speed = (target_us / work_us as f32) * 100.0;
+                        ui.separator();
+                        ui.label(format!(
+                            "Core: {:.1} ms · {:.0}% of 60 Hz",
+                            work_us as f32 / 1000.0,
+                            speed
+                        ));
+                    }
+                }
             });
         });
+
+        if self.settings_open {
+            let old_preferences = self.preferences;
+            let mut selected_size = WINDOW_SIZES
+                .iter()
+                .position(|(w, h)| *w == self.preferences.window_width && *h == self.preferences.window_height)
+                .unwrap_or(1);
+            let mut keep_aspect = self.preferences.keep_aspect;
+            let mut integer_scale = self.preferences.integer_scale;
+            let mut show_performance = self.preferences.show_performance;
+            let mut low_power_display = self.worker.low_power.load(Ordering::Relaxed);
+
+            egui::Window::new("Display & Performance Settings")
+                .open(&mut self.settings_open)
+                .resizable(false)
+                .default_width(360.0)
+                .show(ctx, |ui| {
+                    ui.heading("Display output");
+                    ui.label("Window size (desktop output resolution)");
+                    egui::ComboBox::from_id_salt("sidd_psx_window_size")
+                        .selected_text(format!(
+                            "{} × {}",
+                            WINDOW_SIZES[selected_size].0,
+                            WINDOW_SIZES[selected_size].1
+                        ))
+                        .show_ui(ui, |ui| {
+                            for (index, (width, height)) in WINDOW_SIZES.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut selected_size,
+                                    index,
+                                    format!("{width} × {height}"),
+                                );
+                            }
+                        });
+                    ui.checkbox(&mut keep_aspect, "Preserve the game's aspect ratio");
+                    ui.checkbox(&mut integer_scale, "Integer pixel scaling (sharper pixels)");
+                    ui.label("PS1 games still render at their original hardware resolution. These options control the desktop window and how the native image is displayed.");
+                    ui.separator();
+
+                    ui.heading("Performance");
+                    ui.checkbox(&mut low_power_display, "Low-power display (present every other frame)");
+                    ui.checkbox(&mut show_performance, "Show core frame-time / speed meter");
+                    ui.label("Keep low-power display OFF for normal 60 Hz presentation. It does not make the emulation CPU execute faster.");
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Current speed:");
+                        let work_us = self.worker.frame_work_us.load(Ordering::Relaxed);
+                        if work_us > 0 {
+                            let speed = (16_667.0_f32 / work_us as f32) * 100.0;
+                            ui.strong(format!("{speed:.0}%"));
+                        } else {
+                            ui.strong("Waiting for a game");
+                        }
+                    });
+                });
+
+            let (new_width, new_height) = WINDOW_SIZES[selected_size];
+            self.preferences.window_width = new_width;
+            self.preferences.window_height = new_height;
+            self.preferences.keep_aspect = keep_aspect;
+            self.preferences.integer_scale = integer_scale;
+            self.preferences.low_power_display = low_power_display;
+            self.preferences.show_performance = show_performance;
+            self.worker.low_power.store(low_power_display, Ordering::Relaxed);
+
+            if self.preferences != old_preferences {
+                if self.preferences.window_width != old_preferences.window_width
+                    || self.preferences.window_height != old_preferences.window_height
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        self.preferences.window_width as f32,
+                        self.preferences.window_height as f32,
+                    )));
+                }
+                self.save_preferences();
+            }
+        }
 
         if self.about_open {
             egui::Window::new("About SIDD PSX")
@@ -832,11 +1053,15 @@ impl Drop for SIDDPSX {
 }
 
 fn main() -> eframe::Result {
+    let preferences = load_ui_preferences(&app_data_dir().join("settings.ini"));
     let options = eframe::NativeOptions {
         centered: true,
         vsync: true,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([720.0, 540.0])
+            .with_inner_size([
+                preferences.window_width as f32,
+                preferences.window_height as f32,
+            ])
             .with_min_inner_size([512.0, 384.0]),
         ..Default::default()
     };

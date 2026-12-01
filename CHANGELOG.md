@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- Add a dedicated Display & Performance settings window with working window-size selection from 640×480 to 1366×768.
+- Add real aspect-preserving and integer-pixel scaling controls for the game framebuffer.
+- Persist window/display preferences to the user's local SIDD PSX settings file.
+- Turn off alternate-frame presentation by default so first launch does not intentionally reduce the visible update rate to approximately 30 FPS.
+- Add a live core frame-time and estimated 60 Hz speed meter to expose interpreter performance instead of hiding slow frames.
+- Keep the original PS1 framebuffer resolution; no fake internal 2×/4× upscaling settings are advertised.
+
 ## 0.2.1
 
 - Pace NTSC frame execution with a monotonic clock, independent of audio-device availability.

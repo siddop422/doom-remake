@@ -17,6 +17,14 @@ Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/release
 
 The BIOS and commercial game files are not included.
 
+## Display and performance controls
+
+Open **Settings → Display & Performance…** to change the actual desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`.
+
+Normal presentation is now the default: low-power mode is OFF at first launch, so the frontend no longer silently displays only every other frame. The performance meter reports the measured time spent emulating one frame and its approximate percentage of the 60 Hz target. A value below 100% means the current core cannot keep up with real-time speed.
+
+**Important:** these are desktop output-size/scaling controls. The emulator still uses the PS1's native framebuffer; true 2×/4× internal 3D upscaling needs a different GPU renderer and is not claimed here.
+
 ## Performance and stability updates
 
 - The emulation worker uses monotonic 60 Hz frame pacing instead of blocking on the audio queue; audio chunks are delivered non-blockingly, and emulated hardware events are never skipped to improve reported FPS.
