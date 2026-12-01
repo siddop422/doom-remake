@@ -1593,7 +1593,8 @@ fn run_native_with_renderer(renderer: eframe::Renderer, preferences: UiPreferenc
 fn main() -> eframe::Result {
     install_panic_file_logger();
     let preferences = load_ui_preferences(&app_data_dir().join("settings.ini"));
-    let (primary, fallback) = if preferences.use_vulkan {
+    let prefer_wgpu = preferences.use_vulkan;
+    let (primary, fallback) = if prefer_wgpu {
         (eframe::Renderer::Wgpu, eframe::Renderer::Glow)
     } else {
         (eframe::Renderer::Glow, eframe::Renderer::Wgpu)
@@ -1601,10 +1602,14 @@ fn main() -> eframe::Result {
 
     // Never let a stale/broken renderer preference prevent the app from
     // opening. Try the selected backend first, then the other supported one.
-    if matches!(primary, eframe::Renderer::Wgpu) {
+    if prefer_wgpu {
         unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
     }
-    write_diagnostic_log(&format!("Starting SIDD PSX. Preferred renderer: {primary:?}."));
+    write_diagnostic_log(if prefer_wgpu {
+        "Starting SIDD PSX. Preferred renderer: WGPU/Vulkan."
+    } else {
+        "Starting SIDD PSX. Preferred renderer: OpenGL."
+    });
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_native_with_renderer(primary, preferences)
     }));
@@ -1612,8 +1617,11 @@ fn main() -> eframe::Result {
     match first {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => {
-            write_diagnostic_log(&format!("Preferred renderer failed: {error}. Trying {fallback:?}."));
-            if matches!(fallback, eframe::Renderer::Wgpu) {
+            write_diagnostic_log(&format!(
+                "Preferred renderer failed: {error}. Trying {}.",
+                if prefer_wgpu { "OpenGL" } else { "WGPU/Vulkan" }
+            ));
+            if !prefer_wgpu {
                 unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
             }
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1631,8 +1639,12 @@ fn main() -> eframe::Result {
             }
         }
         Err(payload) => {
-            write_diagnostic_log(&format!("Preferred renderer panicked: {}. Trying {fallback:?}.", panic_reason(payload.as_ref())));
-            if matches!(fallback, eframe::Renderer::Wgpu) {
+            write_diagnostic_log(&format!(
+                "Preferred renderer panicked: {}. Trying {}.",
+                panic_reason(payload.as_ref()),
+                if prefer_wgpu { "OpenGL" } else { "WGPU/Vulkan" }
+            ));
+            if !prefer_wgpu {
                 unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
             }
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
