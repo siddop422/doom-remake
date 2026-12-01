@@ -170,8 +170,7 @@ fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
 
 #[derive(Clone)]
 struct FramePacket {
-    size: [usize; 2],
-    rgba: Vec<starpsx_renderer::utils::Color>,
+    buffer: starpsx_renderer::FrameBuffer,
 }
 
 #[derive(Clone, Copy)]
@@ -195,6 +194,7 @@ impl Default for PadState {
 
 enum WorkerCommand {
     Start(System),
+    RecycleFrame(starpsx_renderer::FrameBuffer),
     Stop,
     Shutdown,
 }
@@ -322,6 +322,11 @@ fn emulation_thread(
                     system = Some(new_system);
                     paused.store(false, Ordering::Relaxed);
                 }
+                WorkerCommand::RecycleFrame(frame) => {
+                    if let Some(emu) = system.as_mut() {
+                        emu.recycle_frame_buffer(frame);
+                    }
+                }
                 WorkerCommand::Stop => {
                     system = None;
                     paused.store(true, Ordering::Relaxed);
@@ -392,12 +397,16 @@ fn emulation_thread(
 
         if let Some(frame) = emu.frame_buffer.take() {
             if !low_power.load(Ordering::Relaxed) || !skip_next_display {
-                let packet = FramePacket {
-                    size: frame.resolution,
-                    // Move the pixel allocation instead of copying it again.
-                    rgba: frame.rgba,
-                };
-                let _ = frame_tx.try_send(packet);
+                let packet = FramePacket { buffer: frame };
+                match frame_tx.try_send(packet) {
+                    Ok(()) => {}
+                    Err(crossbeam::channel::TrySendError::Full(packet))
+                    | Err(crossbeam::channel::TrySendError::Disconnected(packet)) => {
+                        emu.recycle_frame_buffer(packet.buffer);
+                    }
+                }
+            } else {
+                emu.recycle_frame_buffer(frame);
             }
             skip_next_display = !skip_next_display;
 
@@ -581,26 +590,173 @@ fn axis_byte(value: f32, invert: bool) -> u8 {
     ((value.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8
 }
 
-fn psx_button_bit(button: PadButton) -> Option<u32> {
-    Some(match button {
-        PadButton::Select => 0,
-        PadButton::LeftThumb => 1,
-        PadButton::RightThumb => 2,
-        PadButton::Start => 3,
-        PadButton::DPadUp => 4,
-        PadButton::DPadRight => 5,
-        PadButton::DPadDown => 6,
-        PadButton::DPadLeft => 7,
-        PadButton::LeftTrigger2 => 8,
-        PadButton::RightTrigger2 => 9,
-        PadButton::LeftTrigger => 10,
-        PadButton::RightTrigger => 11,
-        PadButton::North => 12,
-        PadButton::East => 13,
-        PadButton::South => 14,
-        PadButton::West => 15,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindingKind { Keyboard, Gamepad }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ControllerMapping {
+    keyboard: [Option<egui::Key>; 16],
+    gamepad: [Option<PadButton>; 16],
+}
+
+impl Default for ControllerMapping {
+    fn default() -> Self {
+        Self {
+            keyboard: [
+                Some(egui::Key::Backspace), Some(egui::Key::Num2),
+                Some(egui::Key::Num4), Some(egui::Key::Enter),
+                Some(egui::Key::ArrowUp), Some(egui::Key::ArrowRight),
+                Some(egui::Key::ArrowDown), Some(egui::Key::ArrowLeft),
+                Some(egui::Key::Num1), Some(egui::Key::Num3),
+                Some(egui::Key::Q), Some(egui::Key::E),
+                Some(egui::Key::I), Some(egui::Key::L),
+                Some(egui::Key::K), Some(egui::Key::J),
+            ],
+            gamepad: [
+                Some(PadButton::Select), Some(PadButton::LeftThumb),
+                Some(PadButton::RightThumb), Some(PadButton::Start),
+                Some(PadButton::DPadUp), Some(PadButton::DPadRight),
+                Some(PadButton::DPadDown), Some(PadButton::DPadLeft),
+                Some(PadButton::LeftTrigger2), Some(PadButton::RightTrigger2),
+                Some(PadButton::LeftTrigger), Some(PadButton::RightTrigger),
+                Some(PadButton::North), Some(PadButton::East),
+                Some(PadButton::South), Some(PadButton::West),
+            ],
+        }
+    }
+}
+
+fn egui_key_from_name(name: &str) -> Option<egui::Key> {
+    Some(match name {
+        "A" => egui::Key::A, "B" => egui::Key::B, "C" => egui::Key::C,
+        "D" => egui::Key::D, "E" => egui::Key::E, "F" => egui::Key::F,
+        "G" => egui::Key::G, "H" => egui::Key::H, "I" => egui::Key::I,
+        "J" => egui::Key::J, "K" => egui::Key::K, "L" => egui::Key::L,
+        "M" => egui::Key::M, "N" => egui::Key::N, "O" => egui::Key::O,
+        "P" => egui::Key::P, "Q" => egui::Key::Q, "R" => egui::Key::R,
+        "S" => egui::Key::S, "T" => egui::Key::T, "U" => egui::Key::U,
+        "V" => egui::Key::V, "W" => egui::Key::W, "X" => egui::Key::X,
+        "Y" => egui::Key::Y, "Z" => egui::Key::Z,
+        "Num0" => egui::Key::Num0, "Num1" => egui::Key::Num1,
+        "Num2" => egui::Key::Num2, "Num3" => egui::Key::Num3,
+        "Num4" => egui::Key::Num4, "Num5" => egui::Key::Num5,
+        "Num6" => egui::Key::Num6, "Num7" => egui::Key::Num7,
+        "Num8" => egui::Key::Num8, "Num9" => egui::Key::Num9,
+        "F1" => egui::Key::F1, "F2" => egui::Key::F2, "F3" => egui::Key::F3,
+        "F4" => egui::Key::F4, "F5" => egui::Key::F5, "F6" => egui::Key::F6,
+        "F7" => egui::Key::F7, "F8" => egui::Key::F8, "F9" => egui::Key::F9,
+        "F10" => egui::Key::F10, "F11" => egui::Key::F11, "F12" => egui::Key::F12,
+        "F13" => egui::Key::F13, "F14" => egui::Key::F14, "F15" => egui::Key::F15,
+        "F16" => egui::Key::F16, "F17" => egui::Key::F17, "F18" => egui::Key::F18,
+        "F19" => egui::Key::F19, "F20" => egui::Key::F20, "F21" => egui::Key::F21,
+        "F22" => egui::Key::F22, "F23" => egui::Key::F23, "F24" => egui::Key::F24,
+        "F25" => egui::Key::F25, "F26" => egui::Key::F26, "F27" => egui::Key::F27,
+        "F28" => egui::Key::F28, "F29" => egui::Key::F29, "F30" => egui::Key::F30,
+        "F31" => egui::Key::F31, "F32" => egui::Key::F32, "F33" => egui::Key::F33,
+        "F34" => egui::Key::F34, "F35" => egui::Key::F35,
+        "ArrowUp" => egui::Key::ArrowUp, "ArrowDown" => egui::Key::ArrowDown,
+        "ArrowLeft" => egui::Key::ArrowLeft, "ArrowRight" => egui::Key::ArrowRight,
+        "Enter" => egui::Key::Enter, "Escape" => egui::Key::Escape,
+        "Space" => egui::Key::Space, "Tab" => egui::Key::Tab,
+        "Backspace" => egui::Key::Backspace, "Delete" => egui::Key::Delete,
+        "Insert" => egui::Key::Insert, "Home" => egui::Key::Home,
+        "End" => egui::Key::End, "PageUp" => egui::Key::PageUp,
+        "PageDown" => egui::Key::PageDown, "Plus" => egui::Key::Plus,
+        "Equals" => egui::Key::Equals, "Minus" => egui::Key::Minus,
+        "Period" => egui::Key::Period, "Comma" => egui::Key::Comma,
+        "Slash" => egui::Key::Slash, "Backslash" => egui::Key::Backslash,
+        "Colon" => egui::Key::Colon, "Semicolon" => egui::Key::Semicolon,
+        "Quote" => egui::Key::Quote, "OpenBracket" => egui::Key::OpenBracket,
+        "CloseBracket" => egui::Key::CloseBracket, "OpenCurlyBracket" => egui::Key::OpenCurlyBracket,
+        "CloseCurlyBracket" => egui::Key::CloseCurlyBracket, "Backtick" => egui::Key::Backtick,
+        "Pipe" => egui::Key::Pipe, "Questionmark" => egui::Key::Questionmark,
+        "Exclamationmark" => egui::Key::Exclamationmark,
+        "Copy" => egui::Key::Copy, "Cut" => egui::Key::Cut, "Paste" => egui::Key::Paste,
+        "BrowserBack" => egui::Key::BrowserBack,
         _ => return None,
     })
+}
+fn pad_button_from_name(name: &str) -> Option<PadButton> {
+    Some(match name {
+        "South" => PadButton::South, "East" => PadButton::East,
+        "North" => PadButton::North, "West" => PadButton::West,
+        "C" => PadButton::C, "Z" => PadButton::Z,
+        "LeftTrigger" => PadButton::LeftTrigger, "LeftTrigger2" => PadButton::LeftTrigger2,
+        "RightTrigger" => PadButton::RightTrigger, "RightTrigger2" => PadButton::RightTrigger2,
+        "Select" => PadButton::Select, "Start" => PadButton::Start,
+        "Mode" => PadButton::Mode,
+        "Unknown" => PadButton::Unknown,
+        "LeftThumb" => PadButton::LeftThumb, "RightThumb" => PadButton::RightThumb,
+        "DPadUp" => PadButton::DPadUp, "DPadDown" => PadButton::DPadDown,
+        "DPadLeft" => PadButton::DPadLeft, "DPadRight" => PadButton::DPadRight,
+        _ => return None,
+    })
+}
+
+fn serialize_controller_mapping(mapping: ControllerMapping) -> String {
+    let mut output = String::from("SIDD-PSX-CONTROLLER|1\n");
+    for index in 0..16 {
+        let key = mapping.keyboard[index].map(|value| format!("{value:?}")).unwrap_or_else(|| "-".into());
+        let button = mapping.gamepad[index].map(|value| format!("{value:?}")).unwrap_or_else(|| "-".into());
+        output.push_str(&format!("keyboard.{index}={key}\ngamepad.{index}={button}\n"));
+    }
+    output
+}
+
+fn parse_controller_mapping(text: &str) -> Result<ControllerMapping> {
+    anyhow::ensure!(text.lines().next() == Some("SIDD-PSX-CONTROLLER|1"), "Unsupported controller preset format");
+    let mut mapping = ControllerMapping { keyboard: [None; 16], gamepad: [None; 16] };
+    for line in text.lines().skip(1) {
+        let Some((key, value)) = line.split_once("=") else { continue; };
+        let Some((kind, index_text)) = key.split_once(".") else { continue; };
+        let Ok(index) = index_text.parse::<usize>() else { continue; };
+        if index >= 16 { continue; }
+        match kind {
+            "keyboard" => mapping.keyboard[index] = if value == "-" { None } else { Some(egui_key_from_name(value).ok_or_else(|| anyhow!("Unknown keyboard key: {value}"))?) },
+            "gamepad" => mapping.gamepad[index] = if value == "-" { None } else { Some(pad_button_from_name(value).ok_or_else(|| anyhow!("Unknown gamepad button: {value}"))?) },
+            _ => {}
+        }
+    }
+    Ok(mapping)
+}
+
+fn load_controller_mapping(path: &Path) -> ControllerMapping {
+    std::fs::read_to_string(path).ok().and_then(|text| parse_controller_mapping(&text).ok()).unwrap_or_default()
+}
+
+fn write_controller_mapping(path: &Path, mapping: ControllerMapping) -> Result<()> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    std::fs::write(path, serialize_controller_mapping(mapping))?;
+    Ok(())
+}
+
+const PSX_BUTTON_NAMES: [&str; 16] = [
+    "Select", "L3", "R3", "Start", "Up", "Right", "Down", "Left",
+    "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square",
+];
+
+fn paint_psx_button_icon(ui: &mut egui::Ui, index: usize) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let color = match index {
+        0..=3 => Color32::from_rgb(62, 78, 104),
+        4..=7 => Color32::from_rgb(63, 95, 116),
+        8..=11 => Color32::from_rgb(116, 82, 55),
+        12 => Color32::from_rgb(55, 145, 95),
+        13 => Color32::from_rgb(174, 73, 94),
+        14 => Color32::from_rgb(70, 128, 202),
+        _ => Color32::from_rgb(155, 91, 181),
+    };
+    painter.circle_filled(rect.center(), 14.0, color);
+    painter.circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.4_f32, Color32::from_rgb(215, 224, 238)));
+    let glyph = match index {
+        0 => "SEL", 1 => "L3", 2 => "R3", 3 => "▶",
+        4 => "↑", 5 => "→", 6 => "↓", 7 => "←",
+        8 => "L2", 9 => "R2", 10 => "L1", 11 => "R1",
+        12 => "△", 13 => "○", 14 => "×", _ => "□",
+    };
+    let size = if index == 0 { 8.0 } else if index >= 12 { 19.0 } else { 10.0 };
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(size), Color32::WHITE);
 }
 
 struct SIDDPSX {
@@ -615,7 +771,10 @@ struct SIDDPSX {
     texture: Option<TextureHandle>,
     audio_stream: Option<cpal::Stream>,
     gilrs: Option<Gilrs>,
-    controller_buttons: u16,
+    controller_mapping: ControllerMapping,
+    controller_mapping_path: PathBuf,
+    gamepad_buttons: Vec<PadButton>,
+    capture_target: Option<(usize, BindingKind)>,
     left_axis: (f32, f32),
     right_axis: (f32, f32),
     analog_mode: bool,
@@ -633,6 +792,8 @@ impl SIDDPSX {
         let card_path = app_dir.join("memory_cards").join("Card1.mcd");
         let bios_path_file = app_dir.join("bios_path.txt");
         let preferences_path = app_dir.join("settings.ini");
+        let controller_mapping_path = app_dir.join("controller.psxctl");
+        let controller_mapping = load_controller_mapping(&controller_mapping_path);
         let preferences = load_ui_preferences(&preferences_path);
 
         let saved_bios_path = std::fs::read_to_string(&bios_path_file).ok().map(PathBuf::from);
@@ -669,7 +830,10 @@ impl SIDDPSX {
             texture: None,
             audio_stream,
             gilrs: Gilrs::new().ok(),
-            controller_buttons: 0,
+            controller_mapping,
+            controller_mapping_path,
+            gamepad_buttons: Vec::new(),
+            capture_target: None,
             left_axis: (0.0, 0.0),
             right_axis: (0.0, 0.0),
             analog_mode: false,
@@ -754,19 +918,58 @@ impl SIDDPSX {
         self.start_game(self.current_game.clone());
     }
 
+    fn save_controller_mapping(&self) {
+        if let Err(error) = write_controller_mapping(&self.controller_mapping_path, self.controller_mapping) {
+            eprintln!("Could not save controller mapping: {error:#}");
+        }
+    }
+
+    fn load_controller_preset(&mut self, path: &Path) {
+        match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|text| parse_controller_mapping(&text)) {
+            Ok(mapping) => {
+                self.controller_mapping = mapping;
+                self.save_controller_mapping();
+                self.status = format!("Controller preset loaded: {}", path.file_name().unwrap_or_default().to_string_lossy());
+            }
+            Err(error) => self.status = format!("Could not load controller preset: {error:#}"),
+        }
+    }
+
+    fn save_controller_preset(&mut self, path: &Path) {
+        match write_controller_mapping(path, self.controller_mapping) {
+            Ok(()) => self.status = format!("Controller preset saved: {}", path.display()),
+            Err(error) => self.status = format!("Could not save controller preset: {error:#}"),
+        }
+    }
+
     fn poll_controller(&mut self) {
-        let Some(gilrs) = &mut self.gilrs else { return; };
-        while let Some(event) = gilrs.next_event() {
-            match event.event {
+        let mut events = Vec::new();
+        if let Some(gilrs) = &mut self.gilrs {
+            while let Some(event) = gilrs.next_event() {
+                events.push(event.event);
+            }
+        }
+        let mut mapping_changed = false;
+        for event in events {
+            match event {
                 EventType::ButtonPressed(button, _) => {
-                    if let Some(bit) = psx_button_bit(button) {
-                        self.controller_buttons |= 1 << bit;
+                    if !self.gamepad_buttons.contains(&button) { self.gamepad_buttons.push(button); }
+                    if let Some((index, BindingKind::Gamepad)) = self.capture_target {
+                        self.controller_mapping.gamepad[index] = Some(button);
+                        self.capture_target = None;
+                        mapping_changed = true;
                     }
                 }
-                EventType::ButtonReleased(button, _) => {
-                    if let Some(bit) = psx_button_bit(button) {
-                        self.controller_buttons &= !(1 << bit);
+                EventType::ButtonReleased(button, _) => self.gamepad_buttons.retain(|pressed| *pressed != button),
+                EventType::ButtonChanged(button, value, _) => {
+                    if value > 0.5 {
+                        if !self.gamepad_buttons.contains(&button) { self.gamepad_buttons.push(button); }
+                    } else {
+                        self.gamepad_buttons.retain(|pressed| *pressed != button);
                     }
+                }
+                EventType::ButtonRepeated(button, _) => {
+                    if !self.gamepad_buttons.contains(&button) { self.gamepad_buttons.push(button); }
                 }
                 EventType::AxisChanged(PadAxis::LeftStickX, value, _) => self.left_axis.0 = value,
                 EventType::AxisChanged(PadAxis::LeftStickY, value, _) => self.left_axis.1 = value,
@@ -775,35 +978,31 @@ impl SIDDPSX {
                 _ => {}
             }
         }
+        if mapping_changed { self.save_controller_mapping(); }
     }
 
     fn update_input(&mut self, ctx: &egui::Context) {
         self.poll_controller();
+        if let Some((index, BindingKind::Keyboard)) = self.capture_target {
+            let captured = ctx.input(|input| input.events.iter().find_map(|event| match event {
+                egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(*key),
+                _ => None,
+            }));
+            if let Some(key) = captured {
+                self.controller_mapping.keyboard[index] = Some(key);
+                self.capture_target = None;
+                self.save_controller_mapping();
+            }
+        }
 
-        let mut pressed = self.controller_buttons;
+        let mapping = self.controller_mapping;
+        let gamepad_buttons = &self.gamepad_buttons;
+        let mut pressed = 0u16;
         ctx.input(|input| {
-            let keys = [
-                (egui::Key::ArrowUp, 4),
-                (egui::Key::ArrowRight, 5),
-                (egui::Key::ArrowDown, 6),
-                (egui::Key::ArrowLeft, 7),
-                (egui::Key::Backspace, 0),
-                (egui::Key::Num2, 1),
-                (egui::Key::Num4, 2),
-                (egui::Key::Enter, 3),
-                (egui::Key::Num1, 8),
-                (egui::Key::Num3, 9),
-                (egui::Key::Q, 10),
-                (egui::Key::E, 11),
-                (egui::Key::I, 12),
-                (egui::Key::L, 13),
-                (egui::Key::K, 14),
-                (egui::Key::J, 15),
-            ];
-            for (key, bit) in keys {
-                if input.key_down(key) {
-                    pressed |= 1 << bit;
-                }
+            for index in 0..16 {
+                let keyboard_pressed = mapping.keyboard[index].is_some_and(|key| input.key_down(key));
+                let gamepad_pressed = mapping.gamepad[index].is_some_and(|button| gamepad_buttons.contains(&button));
+                if keyboard_pressed || gamepad_pressed { pressed |= 1 << index; }
             }
         });
 
@@ -814,14 +1013,12 @@ impl SIDDPSX {
         let right_x = apply_stick_deadzone(self.right_axis.0, deadzone);
         let right_y_raw = self.right_axis.1 * if self.preferences.invert_right_y { -1.0 } else { 1.0 };
         let right_y = apply_stick_deadzone(right_y_raw, deadzone);
-
         if !self.analog_mode {
             if left_x < 0.0 { pressed |= 1 << 7; }
             if left_x > 0.0 { pressed |= 1 << 5; }
             if left_y < 0.0 { pressed |= 1 << 4; }
             if left_y > 0.0 { pressed |= 1 << 6; }
         }
-
         let state = PadState {
             buttons: !pressed,
             analog: self.analog_mode,
@@ -834,14 +1031,16 @@ impl SIDDPSX {
     fn update_frame(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.worker.frame_rx.try_recv() {
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                frame.size,
-                bytemuck::cast_slice(&frame.rgba),
+                frame.buffer.resolution,
+                bytemuck::cast_slice(&frame.buffer.rgba),
             );
             if let Some(texture) = &mut self.texture {
                 texture.set(image, TextureOptions::NEAREST);
             } else {
-                self.texture = Some(ctx.load_texture("SIDD PSX frame", image, TextureOptions::NEAREST));
+                self.texture = Some(ctx.load_texture("psx_frame", image, TextureOptions::NEAREST));
             }
+            // ColorImage/Texture upload owns its copy now; return the original Vec.
+            let _ = self.worker.command_tx.try_send(WorkerCommand::RecycleFrame(frame.buffer));
         }
     }
 
@@ -854,17 +1053,17 @@ impl SIDDPSX {
 
 impl eframe::App for SIDDPSX {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|input| input.key_pressed(egui::Key::F3)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F3)) {
             self.toggle_pause();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::F4)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F4)) {
             let current = self.worker.speed_percent.load(Ordering::Relaxed);
             let next = if current == 0 { 100 } else { 0 };
             self.worker.speed_percent.store(next, Ordering::Relaxed);
             self.preferences.turbo_percent = next;
             self.save_preferences();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Tab)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Tab)) {
             self.analog_mode = !self.analog_mode;
         }
 
@@ -1164,14 +1363,134 @@ impl eframe::App for SIDDPSX {
 
 
         if self.controller_settings_open {
+            // Use a local open flag so this closure can safely mutate controller settings.
+            let mut controller_window_open = self.controller_settings_open;
             let old_deadzone = self.preferences.controller_deadzone;
             let old_invert_left_y = self.preferences.invert_left_y;
             let old_invert_right_y = self.preferences.invert_right_y;
-            egui::Window::new("Controller Settings")
-                .open(&mut self.controller_settings_open)
-                .resizable(false)
-                .default_width(360.0)
+            egui::Window::new("Controller Mapping & Presets")
+                .open(&mut controller_window_open)
+                .resizable(true)
+                .default_size(egui::vec2(700.0, 650.0))
                 .show(ctx, |ui| {
+                    ui.heading("Map every PlayStation button");
+                    ui.label("Set a keyboard key and gamepad button independently for each PS1 function.");
+                    ui.label("The same physical input can be assigned to multiple functions.");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Save preset…").clicked() {
+                            let directory = app_data_dir().join("controller_presets");
+                            let _ = std::fs::create_dir_all(&directory);
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_directory(&directory)
+                                .set_file_name("MyController.psxctl")
+                                .save_file()
+                            {
+                                self.save_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Load preset…").clicked() {
+                            let directory = app_data_dir().join("controller_presets");
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_directory(&directory)
+                                .pick_file()
+                            {
+                                self.load_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Export…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_file_name("SIDD-PSX-Controller.psxctl")
+                                .save_file()
+                            {
+                                self.save_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Import…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .pick_file()
+                            {
+                                self.load_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Reset defaults").clicked() {
+                            self.controller_mapping = ControllerMapping::default();
+                            self.capture_target = None;
+                            self.save_controller_mapping();
+                        }
+                    });
+                    ui.separator();
+
+                    if let Some((index, kind)) = self.capture_target {
+                        let device = match kind {
+                            BindingKind::Keyboard => "keyboard key",
+                            BindingKind::Gamepad => "gamepad button",
+                        };
+                        ui.colored_label(Color32::YELLOW, format!("Press the {device} for {}…", PSX_BUTTON_NAMES[index]));
+                        if ui.button("Cancel binding").clicked() {
+                            self.capture_target = None;
+                        }
+                        ui.separator();
+                    }
+
+                    egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+                        egui::Grid::new("sidd_psx_controller_mapping_grid")
+                            .num_columns(4)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("PS1 function");
+                                ui.strong("Keyboard");
+                                ui.strong("Gamepad");
+                                ui.strong("Status");
+                                ui.end_row();
+
+                                for index in 0..16 {
+                                    ui.horizontal(|ui| {
+                                        paint_psx_button_icon(ui, index);
+                                        ui.label(PSX_BUTTON_NAMES[index]);
+                                    });
+
+                                    let keyboard_name = self.controller_mapping.keyboard[index]
+                                        .map(|key| format!("{key:?}"))
+                                        .unwrap_or_else(|| "Unassigned".to_string());
+                                    ui.vertical(|ui| {
+                                        ui.label(keyboard_name);
+                                        let waiting = self.capture_target == Some((index, BindingKind::Keyboard));
+                                        if ui.button(if waiting { "Press a key…" } else { "Set key…" }).clicked() {
+                                            self.capture_target = Some((index, BindingKind::Keyboard));
+                                        }
+                                        if ui.small_button("Clear").clicked() {
+                                            self.controller_mapping.keyboard[index] = None;
+                                            self.capture_target = None;
+                                            self.save_controller_mapping();
+                                        }
+                                    });
+
+                                    let gamepad_name = self.controller_mapping.gamepad[index]
+                                        .map(|button| format!("{button:?}"))
+                                        .unwrap_or_else(|| "Unassigned".to_string());
+                                    ui.vertical(|ui| {
+                                        ui.label(gamepad_name);
+                                        let waiting = self.capture_target == Some((index, BindingKind::Gamepad));
+                                        if ui.button(if waiting { "Press a button…" } else { "Set button…" }).clicked() {
+                                            self.capture_target = Some((index, BindingKind::Gamepad));
+                                        }
+                                        if ui.small_button("Clear").clicked() {
+                                            self.controller_mapping.gamepad[index] = None;
+                                            self.capture_target = None;
+                                            self.save_controller_mapping();
+                                        }
+                                    });
+                                    ui.label(if self.capture_target.is_some_and(|(target, _)| target == index) { "Listening…" } else { "" });
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                    ui.separator();
                     ui.heading("Analog stick calibration");
                     ui.add(
                         egui::Slider::new(&mut self.preferences.controller_deadzone, 5..=95)
@@ -1180,11 +1499,10 @@ impl eframe::App for SIDDPSX {
                     );
                     ui.checkbox(&mut self.preferences.invert_left_y, "Invert left stick Y axis");
                     ui.checkbox(&mut self.preferences.invert_right_y, "Invert right stick Y axis");
-                    ui.separator();
-                    ui.label("These settings apply to USB gamepads supported by the current input layer.");
-                    ui.label("Keyboard controls remain available under Help → Controls.");
-                    ui.label(format!("Analog mode: {}", if self.analog_mode { "ON" } else { "OFF (left stick can act as D-pad)" }));
+                    ui.checkbox(&mut self.analog_mode, "Enable analog controller mode");
+                    ui.label("Button icons are drawn using egui vector shapes and text. No image assets are loaded.");
                 });
+            self.controller_settings_open = controller_window_open;
             if self.preferences.controller_deadzone != old_deadzone
                 || self.preferences.invert_left_y != old_invert_left_y
                 || self.preferences.invert_right_y != old_invert_right_y
@@ -1206,8 +1524,8 @@ impl eframe::App for SIDDPSX {
                         ui.label("L1 / R1"); ui.label("Q / E"); ui.end_row();
                         ui.label("L2 / R2"); ui.label("1 / 3"); ui.end_row();
                         ui.label("Select / Start"); ui.label("Backspace / Enter"); ui.end_row();
-                        ui.label("Pause / Max speed"); ui.label("F3 / F4"); ui.end_row();
-                        ui.label("Toggle Analog Mode"); ui.label("Tab"); ui.end_row();
+                        ui.label("Pause / Max speed"); ui.label("Ctrl+F3 / Ctrl+F4"); ui.end_row();
+                        ui.label("Toggle Analog Mode"); ui.label("Ctrl+Tab"); ui.end_row();
                     });
                     ui.label("USB gamepads are also supported.");
                 });
@@ -1258,6 +1576,25 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_mapping_preset_round_trips() {
+        let mut mapping = ControllerMapping::default();
+        mapping.keyboard[0] = None;
+        mapping.keyboard[12] = Some(egui::Key::F);
+        mapping.gamepad[12] = Some(PadButton::C);
+        mapping.gamepad[15] = Some(PadButton::Unknown);
+
+        let encoded = serialize_controller_mapping(mapping);
+        let decoded = parse_controller_mapping(&encoded).expect("preset should parse");
+        assert_eq!(decoded, mapping);
+    }
+
+    #[test]
+    fn controller_preset_rejects_unknown_mapping_names() {
+        let invalid = "SIDD-PSX-CONTROLLER|1\nkeyboard.0=NotARealKey\n";
+        assert!(parse_controller_mapping(invalid).is_err());
+    }
 
     #[test]
     fn audio_reader_preserves_partial_chunk_between_callbacks() {
