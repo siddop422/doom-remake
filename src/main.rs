@@ -170,8 +170,7 @@ fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
 
 #[derive(Clone)]
 struct FramePacket {
-    size: [usize; 2],
-    rgba: Vec<starpsx_renderer::utils::Color>,
+    buffer: starpsx_renderer::FrameBuffer,
 }
 
 #[derive(Clone, Copy)]
@@ -195,6 +194,7 @@ impl Default for PadState {
 
 enum WorkerCommand {
     Start(System),
+    RecycleFrame(starpsx_renderer::FrameBuffer),
     Stop,
     Shutdown,
 }
@@ -322,6 +322,11 @@ fn emulation_thread(
                     system = Some(new_system);
                     paused.store(false, Ordering::Relaxed);
                 }
+                WorkerCommand::RecycleFrame(frame) => {
+                    if let Some(emu) = system.as_mut() {
+                        emu.recycle_frame_buffer(frame);
+                    }
+                }
                 WorkerCommand::Stop => {
                     system = None;
                     paused.store(true, Ordering::Relaxed);
@@ -392,12 +397,16 @@ fn emulation_thread(
 
         if let Some(frame) = emu.frame_buffer.take() {
             if !low_power.load(Ordering::Relaxed) || !skip_next_display {
-                let packet = FramePacket {
-                    size: frame.resolution,
-                    // Move the pixel allocation instead of copying it again.
-                    rgba: frame.rgba,
-                };
-                let _ = frame_tx.try_send(packet);
+                let packet = FramePacket { buffer: frame };
+                match frame_tx.try_send(packet) {
+                    Ok(()) => {}
+                    Err(crossbeam::channel::TrySendError::Full(packet))
+                    | Err(crossbeam::channel::TrySendError::Disconnected(packet)) => {
+                        emu.recycle_frame_buffer(packet.buffer);
+                    }
+                }
+            } else {
+                emu.recycle_frame_buffer(frame);
             }
             skip_next_display = !skip_next_display;
 
@@ -997,14 +1006,16 @@ impl SIDDPSX {
     fn update_frame(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.worker.frame_rx.try_recv() {
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                frame.size,
-                bytemuck::cast_slice(&frame.rgba),
+                frame.buffer.resolution,
+                bytemuck::cast_slice(&frame.buffer.rgba),
             );
             if let Some(texture) = &mut self.texture {
                 texture.set(image, TextureOptions::NEAREST);
             } else {
-                self.texture = Some(ctx.load_texture("SIDD PSX frame", image, TextureOptions::NEAREST));
+                self.texture = Some(ctx.load_texture("psx_frame", image, TextureOptions::NEAREST));
             }
+            // ColorImage/Texture upload owns its copy now; return the original Vec.
+            let _ = self.worker.command_tx.try_send(WorkerCommand::RecycleFrame(frame.buffer));
         }
     }
 
