@@ -203,6 +203,11 @@ impl System {
     }
 
     // Run emulator for one frame
+    /// Return a displayed framebuffer to the software renderer's reuse pool.
+    pub fn recycle_frame_buffer(&mut self, frame: FrameBuffer) {
+        self.gpu.renderer.recycle_frame_buffer(frame);
+    }
+
     pub fn run_frame(&mut self, show_vram: bool) {
         self.audio_samples.clear();
 
