@@ -642,6 +642,18 @@ fn egui_key_from_name(name: &str) -> Option<egui::Key> {
         "Num4" => egui::Key::Num4, "Num5" => egui::Key::Num5,
         "Num6" => egui::Key::Num6, "Num7" => egui::Key::Num7,
         "Num8" => egui::Key::Num8, "Num9" => egui::Key::Num9,
+        "F1" => egui::Key::F1, "F2" => egui::Key::F2, "F3" => egui::Key::F3,
+        "F4" => egui::Key::F4, "F5" => egui::Key::F5, "F6" => egui::Key::F6,
+        "F7" => egui::Key::F7, "F8" => egui::Key::F8, "F9" => egui::Key::F9,
+        "F10" => egui::Key::F10, "F11" => egui::Key::F11, "F12" => egui::Key::F12,
+        "F13" => egui::Key::F13, "F14" => egui::Key::F14, "F15" => egui::Key::F15,
+        "F16" => egui::Key::F16, "F17" => egui::Key::F17, "F18" => egui::Key::F18,
+        "F19" => egui::Key::F19, "F20" => egui::Key::F20, "F21" => egui::Key::F21,
+        "F22" => egui::Key::F22, "F23" => egui::Key::F23, "F24" => egui::Key::F24,
+        "F25" => egui::Key::F25, "F26" => egui::Key::F26, "F27" => egui::Key::F27,
+        "F28" => egui::Key::F28, "F29" => egui::Key::F29, "F30" => egui::Key::F30,
+        "F31" => egui::Key::F31, "F32" => egui::Key::F32, "F33" => egui::Key::F33,
+        "F34" => egui::Key::F34, "F35" => egui::Key::F35,
         "ArrowUp" => egui::Key::ArrowUp, "ArrowDown" => egui::Key::ArrowDown,
         "ArrowLeft" => egui::Key::ArrowLeft, "ArrowRight" => egui::Key::ArrowRight,
         "Enter" => egui::Key::Enter, "Escape" => egui::Key::Escape,
@@ -655,13 +667,15 @@ fn egui_key_from_name(name: &str) -> Option<egui::Key> {
         "Slash" => egui::Key::Slash, "Backslash" => egui::Key::Backslash,
         "Colon" => egui::Key::Colon, "Semicolon" => egui::Key::Semicolon,
         "Quote" => egui::Key::Quote, "OpenBracket" => egui::Key::OpenBracket,
-        "CloseBracket" => egui::Key::CloseBracket, "Backtick" => egui::Key::Backtick,
+        "CloseBracket" => egui::Key::CloseBracket, "OpenCurlyBracket" => egui::Key::OpenCurlyBracket,
+        "CloseCurlyBracket" => egui::Key::CloseCurlyBracket, "Backtick" => egui::Key::Backtick,
         "Pipe" => egui::Key::Pipe, "Questionmark" => egui::Key::Questionmark,
         "Exclamationmark" => egui::Key::Exclamationmark,
+        "Copy" => egui::Key::Copy, "Cut" => egui::Key::Cut, "Paste" => egui::Key::Paste,
+        "BrowserBack" => egui::Key::BrowserBack,
         _ => return None,
     })
 }
-
 fn pad_button_from_name(name: &str) -> Option<PadButton> {
     Some(match name {
         "South" => PadButton::South, "East" => PadButton::East,
@@ -1029,17 +1043,17 @@ impl SIDDPSX {
 
 impl eframe::App for SIDDPSX {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|input| input.key_pressed(egui::Key::F3)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F3)) {
             self.toggle_pause();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::F4)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F4)) {
             let current = self.worker.speed_percent.load(Ordering::Relaxed);
             let next = if current == 0 { 100 } else { 0 };
             self.worker.speed_percent.store(next, Ordering::Relaxed);
             self.preferences.turbo_percent = next;
             self.save_preferences();
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Tab)) {
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Tab)) {
             self.analog_mode = !self.analog_mode;
         }
 
@@ -1497,8 +1511,8 @@ impl eframe::App for SIDDPSX {
                         ui.label("L1 / R1"); ui.label("Q / E"); ui.end_row();
                         ui.label("L2 / R2"); ui.label("1 / 3"); ui.end_row();
                         ui.label("Select / Start"); ui.label("Backspace / Enter"); ui.end_row();
-                        ui.label("Pause / Max speed"); ui.label("F3 / F4"); ui.end_row();
-                        ui.label("Toggle Analog Mode"); ui.label("Tab"); ui.end_row();
+                        ui.label("Pause / Max speed"); ui.label("Ctrl+F3 / Ctrl+F4"); ui.end_row();
+                        ui.label("Toggle Analog Mode"); ui.label("Ctrl+Tab"); ui.end_row();
                     });
                     ui.label("USB gamepads are also supported.");
                 });
