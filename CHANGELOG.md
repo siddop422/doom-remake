@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- Add configurable keyboard and gamepad assignments for all 16 PlayStation pad inputs.
+- Add vector-drawn PS1 button icons, per-binding capture and clear controls, automatic mapping persistence, preset save/load, and portable `.psxctl` import/export.
+- Recycle uploaded RGBA frame buffers through a resolution-aware renderer pool instead of cloning a full framebuffer at every VBlank.
+- Reuse the frame pool for normal display output and the VRAM viewer. Interlaced output retains its safe field-history copy path.
+
 ## 0.2.3
 
 - Reduce MIPS interpreter overhead with sparse GPR write-back, faster common instruction fetches, direct fixed-width memory reads and conditional BIOS TTY checks.
