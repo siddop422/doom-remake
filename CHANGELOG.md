@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+
+- Fix startup failures caused by an unavailable or broken graphics backend: try the preferred OpenGL/WGPU presenter, then fall back to the other backend.
+- Add a startup and panic log at `%LOCALAPPDATA%\\SIDD PSX\\startup.log` to make launch failures diagnosable.
+- Add a Windows CI smoke test that launches the produced executable and verifies the process remains alive.
+
 ## 0.2.4
 
 - Add configurable keyboard and gamepad assignments for all 16 PlayStation pad inputs.
