@@ -1620,7 +1620,7 @@ fn main() -> eframe::Result {
             Ok(result) => result,
             Err(payload) => {
                 write_diagnostic_log(&format!("OpenGL startup panicked: {}", panic_reason(payload.as_ref())));
-                Err(eframe::Error::AppCreation(anyhow!("OpenGL startup panicked: {}", panic_reason(payload.as_ref()))))
+                std::panic::resume_unwind(payload)
             }
         }
     }
