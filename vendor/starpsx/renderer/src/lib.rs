@@ -19,6 +19,7 @@ pub struct Renderer {
 
     vram: Box<[u16; VRAM_SIZE]>,
     frame: FrameBuffer,
+    frame_pool: Vec<FrameBuffer>,
 }
 
 #[derive(Clone)]
@@ -58,11 +59,29 @@ impl Default for Renderer {
             ctx: DrawContext::default(),
             vram: vec![0; VRAM_SIZE].try_into().expect("vram alloc"),
             frame: FrameBuffer::black(),
+            frame_pool: Vec::with_capacity(3),
         }
     }
 }
 
 impl Renderer {
+    fn take_frame_buffer(&mut self, width: usize, height: usize, interlaced: bool) -> FrameBuffer {
+        if let Some(index) = self.frame_pool.iter().position(|frame| {
+            frame.resolution == [width, height] && frame.is_interlaced == interlaced
+        }) {
+            self.frame_pool.swap_remove(index)
+        } else {
+            FrameBuffer::new(width, height, interlaced)
+        }
+    }
+
+    /// Return a completed frame from the frontend for reuse.
+    pub fn recycle_frame_buffer(&mut self, frame: FrameBuffer) {
+        if self.frame_pool.len() < 3 {
+            self.frame_pool.push(frame);
+        }
+    }
+
     pub fn change_resolution(&mut self, width: u16, height: u16) {
         // Dont do anything if frame buffer size didnt change
         if width == self.ctx.display_width && height == self.ctx.display_height {
@@ -76,7 +95,7 @@ impl Renderer {
         let height = height as usize * if self.ctx.interlaced { 1 } else { 2 };
 
         // Replace the frame buffer because resolution changed
-        self.frame = FrameBuffer::new(width, height, self.ctx.interlaced);
+        self.frame = self.take_frame_buffer(width, height, self.ctx.interlaced);
     }
 
     #[must_use]
@@ -109,7 +128,9 @@ impl Renderer {
     pub fn produce_frame_buffer(&mut self) -> FrameBuffer {
         // Display is disabled or resolution is invalid
         if self.ctx.display_disabled {
-            return FrameBuffer::black();
+            let mut black = self.take_frame_buffer(1, 1, false);
+            black.rgba.fill(Color::BLACK);
+            return black;
         }
 
         let (sx, sy, width, height, interlaced) = (
@@ -213,14 +234,19 @@ impl Renderer {
             self.frame.rgba[starting_row..].fill(Color::BLACK);
         }
 
-        self.frame.clone()
+        let replacement = self.take_frame_buffer(
+            self.frame.resolution[0],
+            self.frame.resolution[1],
+            self.frame.is_interlaced,
+        );
+        std::mem::replace(&mut self.frame, replacement)
     }
 
     #[must_use]
-    pub fn produce_vram_framebuffer(&self) -> FrameBuffer {
+    pub fn produce_vram_framebuffer(&mut self) -> FrameBuffer {
         let (sx, sy, width, height) = (0, 0, VRAM_WIDTH, VRAM_HEIGHT);
 
-        let mut vram_frame = FrameBuffer::new(width, height, false);
+        let mut vram_frame = self.take_frame_buffer(width, height, false);
 
         for y in 0..height {
             for x in 0..width {
