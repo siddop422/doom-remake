@@ -21,6 +21,9 @@ pub struct Cpu {
     /// Program counter
     pub pc: u32,
 
+    /// Bitmask of registers changed since the previous successful instruction.
+    dirty_regs: u32,
+
     /// Delayed branch slot
     delayed_branch: Option<u32>,
 
@@ -49,6 +52,7 @@ impl Default for Cpu {
         Self {
             regs,
             regd: regs,
+            dirty_regs: 0,
             pc,
             hi: 0xDEAD_BEEF,
             lo: 0xDEAD_BEEF,
@@ -61,8 +65,31 @@ impl Default for Cpu {
 }
 
 impl Cpu {
+    #[inline(always)]
+    fn write_reg(&mut self, reg: usize, value: u32) {
+        if reg == 0 {
+            self.regd[0] = 0;
+            return;
+        }
+        self.regd[reg] = value;
+        self.dirty_regs |= 1u32 << reg;
+    }
+
+    #[inline(always)]
+    fn commit_register_writes(&mut self) {
+        let mut dirty = self.dirty_regs;
+        while dirty != 0 {
+            let reg = dirty.trailing_zeros() as usize;
+            self.regs[reg] = self.regd[reg];
+            dirty &= dirty - 1;
+        }
+        self.dirty_regs = 0;
+        self.regs[0] = 0;
+        self.regd[0] = 0;
+    }
+
     pub fn run_next_instruction(system: &mut System) {
-        let instr = Instruction(match system.read::<4>(system.cpu.pc) {
+        let instr = Instruction(match system.read_instruction(system.cpu.pc) {
             Ok(v) => v,
             Err(e) => return system.cpu.handle_exception(&e, false),
         });
@@ -81,7 +108,7 @@ impl Cpu {
             let cpu = &mut system.cpu;
             // Consume delay slot and set it, except if its zero register
             match cpu.load.take() {
-                Some((reg, val)) if reg != 0 => cpu.regd[reg] = val,
+                Some((reg, val)) if reg != 0 => cpu.write_reg(reg, val),
                 _ => (),
             }
 
@@ -91,8 +118,7 @@ impl Cpu {
             }
 
             let cpu = &mut system.cpu;
-            cpu.regs = cpu.regd;
-            cpu.regs[0] = 0;
+            cpu.commit_register_writes();
             system.cpu.pc = next_pc;
         }
 
@@ -151,6 +177,7 @@ impl Cpu {
         // If there was already a pending load to this register, then cancel it.
         if self.regd[rt] != self.regs[rt] {
             self.regd[rt] = self.regs[rt];
+            self.dirty_regs &= !(1u32 << rt);
         }
         self.load = Some((rt, data));
     }
@@ -257,4 +284,37 @@ pub struct Snapshot {
     pub lo: u32,
 
     pub regs: [u32; 32],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cpu;
+
+    #[test]
+    fn sparse_register_commit_updates_only_written_registers() {
+        let mut cpu = Cpu::default();
+        cpu.write_reg(1, 0x1234_5678);
+        cpu.write_reg(31, 0xAABB_CCDD);
+        assert_eq!(cpu.regs[1], 0xDEAD_BEEF);
+        assert_eq!(cpu.regs[31], 0xDEAD_BEEF);
+
+        cpu.commit_register_writes();
+
+        assert_eq!(cpu.regs[1], 0x1234_5678);
+        assert_eq!(cpu.regs[31], 0xAABB_CCDD);
+        assert_eq!(cpu.dirty_regs, 0);
+        assert_eq!(cpu.regs[0], 0);
+        assert_eq!(cpu.regd[0], 0);
+    }
+
+    #[test]
+    fn writes_to_zero_register_are_discarded() {
+        let mut cpu = Cpu::default();
+        cpu.write_reg(0, 0xFFFF_FFFF);
+        cpu.commit_register_writes();
+
+        assert_eq!(cpu.regs[0], 0);
+        assert_eq!(cpu.regd[0], 0);
+        assert_eq!(cpu.dirty_regs, 0);
+    }
 }
