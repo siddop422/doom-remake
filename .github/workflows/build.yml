@@ -50,10 +50,18 @@ jobs:
       - name: Smoke-test native Windows app startup
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath "$PWD\\dist\\SIDD-PSX.exe" -PassThru
+          $process = Start-Process -FilePath (Join-Path $PWD "dist/SIDD-PSX.exe") -PassThru
           Start-Sleep -Seconds 5
           $process.Refresh()
           if ($process.HasExited) {
+            $logPath = Join-Path $env:LOCALAPPDATA "SIDD PSX/startup.log"
+            if (Test-Path $logPath) {
+              Write-Host "---- SIDD PSX startup.log ----"
+              Get-Content $logPath
+              Write-Host "---- end startup.log ----"
+            } else {
+              Write-Host "No startup.log was created at $logPath"
+            }
             throw "SIDD-PSX.exe exited during startup (exit code $($process.ExitCode))."
           }
           Stop-Process -Id $process.Id -Force
