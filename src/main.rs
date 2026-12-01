@@ -1330,11 +1330,129 @@ impl eframe::App for SIDDPSX {
             let old_deadzone = self.preferences.controller_deadzone;
             let old_invert_left_y = self.preferences.invert_left_y;
             let old_invert_right_y = self.preferences.invert_right_y;
-            egui::Window::new("Controller Settings")
+            egui::Window::new("Controller Mapping & Presets")
                 .open(&mut self.controller_settings_open)
-                .resizable(false)
-                .default_width(360.0)
+                .resizable(true)
+                .default_size(egui::vec2(700.0, 650.0))
                 .show(ctx, |ui| {
+                    ui.heading("Map every PlayStation button");
+                    ui.label("Set a keyboard key and gamepad button independently for each PS1 function.");
+                    ui.label("The same physical input can be assigned to multiple functions.");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Save preset…").clicked() {
+                            let directory = app_data_dir().join("controller_presets");
+                            let _ = std::fs::create_dir_all(&directory);
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_directory(&directory)
+                                .set_file_name("MyController.psxctl")
+                                .save_file()
+                            {
+                                self.save_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Load preset…").clicked() {
+                            let directory = app_data_dir().join("controller_presets");
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_directory(&directory)
+                                .pick_file()
+                            {
+                                self.load_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Export…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .set_file_name("SIDD-PSX-Controller.psxctl")
+                                .save_file()
+                            {
+                                self.save_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Import…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SIDD PSX controller preset", &["psxctl"])
+                                .pick_file()
+                            {
+                                self.load_controller_preset(&path);
+                            }
+                        }
+                        if ui.button("Reset defaults").clicked() {
+                            self.controller_mapping = ControllerMapping::default();
+                            self.capture_target = None;
+                            self.save_controller_mapping();
+                        }
+                    });
+                    ui.separator();
+
+                    if let Some((index, kind)) = self.capture_target {
+                        let device = match kind {
+                            BindingKind::Keyboard => "keyboard key",
+                            BindingKind::Gamepad => "gamepad button",
+                        };
+                        ui.colored_label(Color32::YELLOW, format!("Press the {device} for {}…", PSX_BUTTON_NAMES[index]));
+                        if ui.button("Cancel binding").clicked() {
+                            self.capture_target = None;
+                        }
+                        ui.separator();
+                    }
+
+                    egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+                        egui::Grid::new("sidd_psx_controller_mapping_grid")
+                            .num_columns(4)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("PS1 function");
+                                ui.strong("Keyboard");
+                                ui.strong("Gamepad");
+                                ui.strong("Status");
+                                ui.end_row();
+
+                                for index in 0..16 {
+                                    ui.horizontal(|ui| {
+                                        paint_psx_button_icon(ui, index);
+                                        ui.label(PSX_BUTTON_NAMES[index]);
+                                    });
+
+                                    let keyboard_name = self.controller_mapping.keyboard[index]
+                                        .map(|key| format!("{key:?}"))
+                                        .unwrap_or_else(|| "Unassigned".to_string());
+                                    ui.vertical(|ui| {
+                                        ui.label(keyboard_name);
+                                        let waiting = self.capture_target == Some((index, BindingKind::Keyboard));
+                                        if ui.button(if waiting { "Press a key…" } else { "Set key…" }).clicked() {
+                                            self.capture_target = Some((index, BindingKind::Keyboard));
+                                        }
+                                        if ui.small_button("Clear").clicked() {
+                                            self.controller_mapping.keyboard[index] = None;
+                                            self.capture_target = None;
+                                            self.save_controller_mapping();
+                                        }
+                                    });
+
+                                    let gamepad_name = self.controller_mapping.gamepad[index]
+                                        .map(|button| format!("{button:?}"))
+                                        .unwrap_or_else(|| "Unassigned".to_string());
+                                    ui.vertical(|ui| {
+                                        ui.label(gamepad_name);
+                                        let waiting = self.capture_target == Some((index, BindingKind::Gamepad));
+                                        if ui.button(if waiting { "Press a button…" } else { "Set button…" }).clicked() {
+                                            self.capture_target = Some((index, BindingKind::Gamepad));
+                                        }
+                                        if ui.small_button("Clear").clicked() {
+                                            self.controller_mapping.gamepad[index] = None;
+                                            self.capture_target = None;
+                                            self.save_controller_mapping();
+                                        }
+                                    });
+                                    ui.label(if self.capture_target.is_some_and(|(target, _)| target == index) { "Listening…" } else { "" });
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                    ui.separator();
                     ui.heading("Analog stick calibration");
                     ui.add(
                         egui::Slider::new(&mut self.preferences.controller_deadzone, 5..=95)
@@ -1343,10 +1461,8 @@ impl eframe::App for SIDDPSX {
                     );
                     ui.checkbox(&mut self.preferences.invert_left_y, "Invert left stick Y axis");
                     ui.checkbox(&mut self.preferences.invert_right_y, "Invert right stick Y axis");
-                    ui.separator();
-                    ui.label("These settings apply to USB gamepads supported by the current input layer.");
-                    ui.label("Keyboard controls remain available under Help → Controls.");
-                    ui.label(format!("Analog mode: {}", if self.analog_mode { "ON" } else { "OFF (left stick can act as D-pad)" }));
+                    ui.checkbox(&mut self.analog_mode, "Enable analog controller mode");
+                    ui.label("Button icons are drawn using egui vector shapes and text. No image assets are loaded.");
                 });
             if self.preferences.controller_deadzone != old_deadzone
                 || self.preferences.invert_left_y != old_invert_left_y
