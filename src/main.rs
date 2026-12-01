@@ -1603,7 +1603,7 @@ fn main() -> eframe::Result {
     // Never let a stale/broken renderer preference prevent the app from
     // opening. Try the selected backend first, then the other supported one.
     if prefer_wgpu {
-        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12,vulkan"); }
     }
     write_diagnostic_log(if prefer_wgpu {
         "Starting SIDD PSX. Preferred renderer: WGPU/Vulkan."
@@ -1622,7 +1622,7 @@ fn main() -> eframe::Result {
                 if prefer_wgpu { "OpenGL" } else { "WGPU/Vulkan" }
             ));
             if !prefer_wgpu {
-                unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
+                unsafe { std::env::set_var("WGPU_BACKEND", "dx12,vulkan"); }
             }
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_native_with_renderer(fallback, preferences)
@@ -1645,7 +1645,7 @@ fn main() -> eframe::Result {
                 if prefer_wgpu { "OpenGL" } else { "WGPU/Vulkan" }
             ));
             if !prefer_wgpu {
-                unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12"); }
+                unsafe { std::env::set_var("WGPU_BACKEND", "dx12,vulkan"); }
             }
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_native_with_renderer(fallback, preferences)
