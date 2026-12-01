@@ -1,6 +1,6 @@
 [package]
 name = "sidd-psx"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Native Windows PlayStation 1 emulator with configurable display and performance diagnostics"
 license = "GPL-3.0-only"
@@ -17,6 +17,9 @@ gilrs = "0.11.0"
 rfd = "0.17.2"
 starpsx-core = { path = "vendor/starpsx/core" }
 starpsx-renderer = { path = "vendor/starpsx/renderer" }
+# eframe disables WGPU platform backends in its native no-default-features path.
+# Explicitly enable DX12 (preferred on Windows), Vulkan and GLES for the WGPU fallback.
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "gles", "wgsl"] }
 
 [profile.release]
 opt-level = 3
