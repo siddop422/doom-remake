@@ -87,7 +87,7 @@ impl System {
                 anyhow::bail!("BIOS did not reach the PS-EXE loader within {BIOS_BOOT_BUDGET} instructions");
             }
             Cpu::run_next_instruction(self);
-            self.check_for_tty_output();
+            self.check_for_tty_output_if_needed();
             boot_steps += 1;
         }
 
@@ -149,6 +149,14 @@ impl System {
     fn enter_hsync(&mut self) {
         self.gpu.enter_hsync();
         Timers::enter_hsync(self);
+    }
+
+    #[inline(always)]
+    fn check_for_tty_output_if_needed(&mut self) {
+        let pc = self.cpu.pc & 0x1FFF_FFFF;
+        if pc == 0xA0 || pc == 0xB0 {
+            self.check_for_tty_output();
+        }
     }
 
     fn check_for_tty_output(&mut self) {
@@ -219,7 +227,7 @@ impl System {
             // Run instructions in blocks of 20
             for _ in 0..20 {
                 Cpu::run_next_instruction(self);
-                self.check_for_tty_output();
+                self.check_for_tty_output_if_needed();
             }
 
             // Fixed 2 CPI right now
@@ -249,7 +257,7 @@ impl System {
         Cpu::run_next_instruction(self);
         self.scheduler.advance(2);
 
-        self.check_for_tty_output();
+        self.check_for_tty_output_if_needed();
     }
 
     // Run emulator until it generates a frame or hits a breakpoint
