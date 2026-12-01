@@ -47,7 +47,7 @@ pub mod bios {
 
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr - PADDR_START) as usize;
-            super::read_le(&self.bytes[..], addr)
+            super::read_le::<WIDTH>(&self.bytes[..], addr)
         }
     }
 }
@@ -71,7 +71,7 @@ pub mod ram {
     impl Ram {
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr & 0x1FF_FFF) as usize;
-            super::read_le(&self.bytes[..], addr)
+            super::read_le::<WIDTH>(&self.bytes[..], addr)
         }
 
         pub fn write<const WIDTH: usize>(&mut self, addr: u32, val: u32) {
@@ -102,7 +102,7 @@ pub mod scratch {
     impl Scratch {
         pub fn read<const WIDTH: usize>(&self, addr: u32) -> u32 {
             let addr = (addr - PADDR_START) as usize;
-            super::read_le(&self.bytes[..], addr)
+            super::read_le::<WIDTH>(&self.bytes[..], addr)
         }
 
         pub fn write<const WIDTH: usize>(&mut self, addr: u32, val: u32) {
