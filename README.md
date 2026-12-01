@@ -27,12 +27,12 @@ Normal presentation is now the default: low-power mode is OFF at first launch, s
 
 ## Performance, graphics and controller settings
 
-- The MIPS interpreter now commits only GPRs written by an instruction rather than copying all 32 registers after every instruction; common RAM/BIOS/scratchpad instruction fetches and fixed-width reads use shorter paths.
+- The MIPS interpreter now commits only GPRs written by an instruction rather than copying all 32 registers after every instruction; common RAM/BIOS/scratchpad instruction fetches and fixed-width reads use shorter paths. Normal progressive display frames are now handed to the frontend through a reusable buffer pool, avoiding the full-frame pixel Vec clone at each VBlank. Interlaced output retains a safe field-history copy path.
 - BIOS TTY output is checked only when execution reaches the relevant A0/B0 vectors, not after every instruction.
 - On Windows, the dedicated emulation thread can request above-normal scheduler priority. This may reduce scheduling delays, but it does not overclock the CPU or parallelize a sequential MIPS instruction stream.
 - Speed options: 1×, 1.25×, 1.5×, 2×, 3× and unthrottled. Turbo/unthrottled modes mute audio and only change wall-clock pacing; they do not reduce the time needed to execute one emulated frame.
 - The desktop output renderer can be selected between OpenGL (Glow) and Vulkan (wgpu). VSync is configurable. These renderers draw the desktop app/game image only; the PS1 GPU still uses the current CPU software renderer.
-- Controller settings include analog-stick deadzone and independent left/right Y-axis inversion. Keyboard bindings remain listed under Help → Controls.
+- Controller Mapping includes editable keyboard and gamepad assignments for every PS1 button, code-drawn symbol icons, per-button clear/remap controls, automatic local persistence, preset save/load, and portable .psxctl import/export. Analog-stick deadzone and independent left/right Y-axis inversion remain available.
 
 ## Performance and stability updates
 
