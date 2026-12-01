@@ -19,7 +19,7 @@ The BIOS and commercial game files are not included.
 
 ## Display and performance controls
 
-Open **Settings → Display & Performance…** to change the desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, choose the desktop output renderer (OpenGL or Vulkan), toggle VSync, prioritize the Windows emulation thread, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`. Graphics renderer and VSync changes require restarting the app. **OpenGL/Vulkan here are desktop presentation backends, not alternate PS1 hardware renderers.**
+Open **Settings → Display & Performance…** to change the desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, choose the desktop output renderer (OpenGL or Vulkan via WGPU, with a Direct3D 12 fallback on Windows), toggle VSync, prioritize the Windows emulation thread, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`. Graphics renderer and VSync changes require restarting the app. **OpenGL/Vulkan here are desktop presentation backends, not alternate PS1 hardware renderers.**
 
 Normal presentation is now the default: low-power mode is OFF at first launch, so the frontend no longer silently displays only every other frame. The performance meter reports the measured time spent emulating one frame and its approximate percentage of the 60 Hz target. A value below 100% means the current core cannot keep up with real-time speed.
 
