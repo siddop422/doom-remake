@@ -1,6 +1,6 @@
 [package]
 name = "sidd-psx"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Native Windows PlayStation 1 emulator with configurable display and performance diagnostics"
 license = "GPL-3.0-only"
