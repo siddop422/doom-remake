@@ -6,7 +6,13 @@ SIDD PSX uses a locally maintained, patched copy of the open-source [StarPSX](ht
 
 ## Download
 
-Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/releases) and download `SIDD-PSX.exe` or the EXE-only ZIP for the latest version.
+Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/releases). Each Windows release provides three choices:
+
+- **Portable folder ZIP** — the complete app folder, documents and licenses in one compressed archive. Extract the whole folder and run `SIDD-PSX.exe` from inside it.
+- **Windows installer** — a normal per-user setup with Start Menu and optional desktop shortcuts.
+- **Standalone EXE** — the smallest direct launch option; it is also included inside the other two packages.
+
+The portable folder includes a `portable.flag` marker. Keep that file beside `SIDD-PSX.exe`: it tells SIDD PSX to store settings, controller mappings, memory-card data and logs in the adjacent `PortableData` folder instead of the Windows user profile. The installer does not include this marker, so installed copies store data in `%LOCALAPPDATA%\\SIDD PSX`. BIOS and commercial game files are never bundled.
 
 ## First launch
 
@@ -55,6 +61,12 @@ Normal presentation is now the default: low-power mode is OFF at first launch, s
 - Unsupported SPU/GPU registers and unknown memory-mapped addresses use conservative fallbacks instead of panicking.
 
 These guardrails improve stability and let some games progress further, but placeholder hardware behavior is not the same as full emulation. Compatibility still varies by title; PAL timing and several less-common GPU, CD-ROM, SPU and DMA behaviors remain incomplete.
+
+## Emulator timing update
+
+The frame runner now advances in blocks of up to 20 interpreter instructions, but shortens the block to stop at the next scheduled device deadline. All events that are already due are processed in deadline order before another CPU instruction runs. Repeating scheduler events retain their original cadence instead of being rescheduled relative to a late current clock, and equal-deadline events retain insertion order.
+
+This reduces avoidable device-event lateness and scheduler drift. It is **not** a claim of cycle-accurate CPU timing: the current interpreter still uses a fixed two-cycle-per-instruction approximation, and the CPU, DMA, GPU, CD-ROM and SPU do not yet have independently modelled bus arbitration.
 
 ## Controls
 
