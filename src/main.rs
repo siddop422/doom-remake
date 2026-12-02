@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ struct UiPreferences {
     use_vulkan: bool,
     vsync: bool,
     prioritize_emulation: bool,
-    turbo_percent: u32,
+    frame_cap_fps: u32,
     controller_deadzone: u8,
     invert_left_y: bool,
     invert_right_y: bool,
@@ -58,7 +58,7 @@ impl Default for UiPreferences {
             use_vulkan: false,
             vsync: true,
             prioritize_emulation: true,
-            turbo_percent: 100,
+            frame_cap_fps: 60,
             controller_deadzone: 55,
             invert_left_y: false,
             invert_right_y: false,
@@ -124,11 +124,19 @@ fn load_ui_preferences(path: &Path) -> UiPreferences {
             "graphics_backend" => prefs.use_vulkan = value.trim().eq_ignore_ascii_case("vulkan"),
             "vsync" => prefs.vsync = value.trim() != "false",
             "prioritize_emulation" => prefs.prioritize_emulation = value.trim() != "false",
+            "frame_cap_fps" => {
+                if let Ok(fps) = value.trim().parse::<u32>() {
+                    prefs.frame_cap_fps = fps.min(1000);
+                }
+            }
+            // Migrate existing v0.2.x speed multipliers into their equivalent
+            // frame-rate caps without changing old saved user settings.
             "turbo_percent" => {
-                if let Ok(speed) = value.trim().parse::<u32>()
-                    && [0, 100, 125, 150, 200, 300].contains(&speed)
-                {
-                    prefs.turbo_percent = speed;
+                if let Ok(speed) = value.trim().parse::<u32>() {
+                    prefs.frame_cap_fps = match speed {
+                        0 => 0, 100 => 60, 125 => 75, 150 => 90,
+                        200 => 120, 300 => 180, _ => prefs.frame_cap_fps,
+                    };
                 }
             }
             "controller_deadzone" => {
@@ -147,7 +155,7 @@ fn load_ui_preferences(path: &Path) -> UiPreferences {
 
 fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
     let contents = format!(
-        "window_width={}\nwindow_height={}\nkeep_aspect={}\ninteger_scale={}\nlow_power_display={}\nshow_performance={}\ngraphics_backend={}\nvsync={}\nprioritize_emulation={}\nturbo_percent={}\ncontroller_deadzone={}\ninvert_left_y={}\ninvert_right_y={}\n",
+        "window_width={}\nwindow_height={}\nkeep_aspect={}\ninteger_scale={}\nlow_power_display={}\nshow_performance={}\ngraphics_backend={}\nvsync={}\nprioritize_emulation={}\nframe_cap_fps={}\ncontroller_deadzone={}\ninvert_left_y={}\ninvert_right_y={}\n",
         prefs.window_width,
         prefs.window_height,
         prefs.keep_aspect,
@@ -157,7 +165,7 @@ fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
         if prefs.use_vulkan { "vulkan" } else { "opengl" },
         prefs.vsync,
         prefs.prioritize_emulation,
-        prefs.turbo_percent,
+        prefs.frame_cap_fps,
         prefs.controller_deadzone,
         prefs.invert_left_y,
         prefs.invert_right_y
@@ -168,12 +176,11 @@ fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
     let _ = std::fs::write(path, contents);
 }
 
-#[derive(Clone)]
 struct FramePacket {
     buffer: starpsx_renderer::FrameBuffer,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PadState {
     buttons: u16,
     analog: bool,
@@ -192,6 +199,26 @@ impl Default for PadState {
     }
 }
 
+#[inline]
+fn encode_pad_state(state: PadState) -> u64 {
+    u64::from(state.buttons)
+        | ((state.analog as u64) << 16)
+        | (u64::from(state.left.0) << 17)
+        | (u64::from(state.left.1) << 25)
+        | (u64::from(state.right.0) << 33)
+        | (u64::from(state.right.1) << 41)
+}
+
+#[inline]
+fn decode_pad_state(bits: u64) -> PadState {
+    PadState {
+        buttons: bits as u16,
+        analog: (bits >> 16) & 1 != 0,
+        left: ((bits >> 17) as u8, (bits >> 25) as u8),
+        right: ((bits >> 33) as u8, (bits >> 41) as u8),
+    }
+}
+
 enum WorkerCommand {
     Start(System),
     RecycleFrame(starpsx_renderer::FrameBuffer),
@@ -203,12 +230,15 @@ struct Worker {
     command_tx: Sender<WorkerCommand>,
     frame_rx: Receiver<FramePacket>,
     status_rx: Receiver<String>,
-    pad: Arc<Mutex<PadState>>,
+    pad: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
-    speed_percent: Arc<AtomicU32>,
+    frame_cap_fps: Arc<AtomicU32>,
     show_vram: Arc<AtomicBool>,
     low_power: Arc<AtomicBool>,
     frame_work_us: Arc<AtomicU64>,
+    frame_average_us: Arc<AtomicU64>,
+    dropped_frames: Arc<AtomicU64>,
+    frame_upload_us: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -216,25 +246,30 @@ impl Worker {
         card_path: PathBuf,
         audio_tx: Option<Sender<Vec<[i16; 2]>>>,
         low_power_default: bool,
-        speed_percent_default: u32,
+        frame_cap_fps_default: u32,
         prioritize_emulation: bool,
     ) -> Self {
         let (command_tx, command_rx) = channel::unbounded();
         let (frame_tx, frame_rx) = channel::bounded(1);
         let (status_tx, status_rx) = channel::bounded(4);
-        let pad = Arc::new(Mutex::new(PadState::default()));
+        let pad = Arc::new(AtomicU64::new(encode_pad_state(PadState::default())));
         let paused = Arc::new(AtomicBool::new(true));
-        let speed_percent = Arc::new(AtomicU32::new(speed_percent_default));
+        let frame_cap_fps = Arc::new(AtomicU32::new(frame_cap_fps_default.min(1000)));
         let show_vram = Arc::new(AtomicBool::new(false));
         let low_power = Arc::new(AtomicBool::new(low_power_default));
         let frame_work_us = Arc::new(AtomicU64::new(0));
+        let frame_average_us = Arc::new(AtomicU64::new(0));
+        let dropped_frames = Arc::new(AtomicU64::new(0));
+        let frame_upload_us = Arc::new(AtomicU64::new(0));
 
         let worker_pad = Arc::clone(&pad);
         let worker_paused = Arc::clone(&paused);
-        let worker_speed_percent = Arc::clone(&speed_percent);
+        let worker_frame_cap_fps = Arc::clone(&frame_cap_fps);
         let worker_show_vram = Arc::clone(&show_vram);
         let worker_low_power = Arc::clone(&low_power);
         let worker_frame_work_us = Arc::clone(&frame_work_us);
+        let worker_frame_average_us = Arc::clone(&frame_average_us);
+        let worker_dropped_frames = Arc::clone(&dropped_frames);
 
         thread::Builder::new()
             .name("sidd-psx-emulation".into())
@@ -244,10 +279,12 @@ impl Worker {
                     frame_tx,
                     worker_pad,
                     worker_paused,
-                    worker_speed_percent,
+                    worker_frame_cap_fps,
                     worker_show_vram,
                     worker_low_power,
                     worker_frame_work_us,
+                    worker_frame_average_us,
+                    worker_dropped_frames,
                     prioritize_emulation,
                     status_tx,
                     audio_tx,
@@ -262,10 +299,13 @@ impl Worker {
             status_rx,
             pad,
             paused,
-            speed_percent,
+            frame_cap_fps,
             show_vram,
             low_power,
             frame_work_us,
+            frame_average_us,
+            dropped_frames,
+            frame_upload_us,
         }
     }
 
@@ -299,12 +339,14 @@ fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
 fn emulation_thread(
     command_rx: Receiver<WorkerCommand>,
     frame_tx: Sender<FramePacket>,
-    pad: Arc<Mutex<PadState>>,
+    pad: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
-    speed_percent: Arc<AtomicU32>,
+    frame_cap_fps: Arc<AtomicU32>,
     show_vram: Arc<AtomicBool>,
     low_power: Arc<AtomicBool>,
     frame_work_us: Arc<AtomicU64>,
+    frame_average_us: Arc<AtomicU64>,
+    dropped_frames: Arc<AtomicU64>,
     prioritize_emulation: bool,
     status_tx: Sender<String>,
     audio_tx: Option<Sender<Vec<[i16; 2]>>>,
@@ -346,7 +388,7 @@ fn emulation_thread(
             continue;
         };
 
-        let input = *pad.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let input = decode_pad_state(pad.load(Ordering::Relaxed));
         let gamepad = emu.gamepad_mut();
         gamepad.set_buttons(input.buttons);
         gamepad.set_analog_mode(input.analog);
@@ -360,6 +402,13 @@ fn emulation_thread(
         }));
         let work_micros = frame_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         frame_work_us.store(work_micros, Ordering::Relaxed);
+        let previous_average = frame_average_us.load(Ordering::Relaxed);
+        let average = if previous_average == 0 {
+            work_micros
+        } else {
+            (previous_average.saturating_mul(7) + work_micros) / 8
+        };
+        frame_average_us.store(average, Ordering::Relaxed);
 
         // Catch core panics (unsupported operations, malformed DMA, bad disc
         // data) so one game cannot terminate the entire desktop application.
@@ -371,28 +420,37 @@ fn emulation_thread(
             continue;
         }
 
-        let speed = speed_percent.load(Ordering::Relaxed);
-        if speed == 100 {
+        let frame_cap = frame_cap_fps.load(Ordering::Relaxed).min(1000);
+        if frame_cap == 60 {
             if let Some(audio) = &audio_tx {
-                // Audio is synchronized at 1x. Turbo modes mute audio rather
-                // than sending an incorrectly pitched / overrun sample stream.
+                // 735 samples at 44.1 kHz are exactly one 60 Hz NTSC frame.
                 let _ = audio.try_send(emu.audio_samples.clone());
             }
         }
 
-        // 0 means unthrottled; otherwise pace at 100/speed-percent of the
-        // normal 60 Hz frame interval. This changes wall-clock pacing only.
-        if speed > 0 {
-            let frame_interval = 1_666_700u64 / u64::from(speed);
-            next_frame_deadline += Duration::from_micros(frame_interval.max(1));
+        // Zero removes all wall-clock pacing; other values are a user-selected
+        // emulator frame-rate cap, not a promise that the core can reach it.
+        if frame_cap == 0 {
+            next_frame_deadline = Instant::now();
+        } else {
+            let interval_ns = 1_000_000_000u64 / u64::from(frame_cap);
+            let frame_interval = Duration::from_nanos(interval_ns.max(1));
+            next_frame_deadline += frame_interval;
             let now = Instant::now();
             if next_frame_deadline > now {
-                thread::sleep(next_frame_deadline - now);
-            } else if now.saturating_duration_since(next_frame_deadline) > Duration::from_millis(50) {
+                let remaining = next_frame_deadline - now;
+                let spin_window = Duration::from_nanos((interval_ns / 8).min(500_000));
+                if remaining > spin_window {
+                    thread::sleep(remaining - spin_window);
+                }
+                while Instant::now() < next_frame_deadline {
+                    std::hint::spin_loop();
+                }
+            } else if now.saturating_duration_since(next_frame_deadline)
+                > frame_interval.saturating_mul(2)
+            {
                 next_frame_deadline = now;
             }
-        } else {
-            next_frame_deadline = Instant::now();
         }
 
         if let Some(frame) = emu.frame_buffer.take() {
@@ -400,8 +458,11 @@ fn emulation_thread(
                 let packet = FramePacket { buffer: frame };
                 match frame_tx.try_send(packet) {
                     Ok(()) => {}
-                    Err(crossbeam::channel::TrySendError::Full(packet))
-                    | Err(crossbeam::channel::TrySendError::Disconnected(packet)) => {
+                    Err(crossbeam::channel::TrySendError::Full(packet)) => {
+                        dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        emu.recycle_frame_buffer(packet.buffer);
+                    }
+                    Err(crossbeam::channel::TrySendError::Disconnected(packet)) => {
                         emu.recycle_frame_buffer(packet.buffer);
                     }
                 }
@@ -808,7 +869,7 @@ impl SIDDPSX {
             card_path.clone(),
             audio_tx,
             preferences.low_power_display,
-            preferences.turbo_percent,
+            preferences.frame_cap_fps,
             preferences.prioritize_emulation,
         );
 
@@ -1025,11 +1086,12 @@ impl SIDDPSX {
             left: (axis_byte(left_x, false), axis_byte(left_y, true)),
             right: (axis_byte(right_x, false), axis_byte(right_y, true)),
         };
-        *self.worker.pad.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+        self.worker.pad.store(encode_pad_state(state), Ordering::Relaxed);
     }
 
     fn update_frame(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.worker.frame_rx.try_recv() {
+            let upload_started = Instant::now();
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 frame.buffer.resolution,
                 bytemuck::cast_slice(&frame.buffer.rgba),
@@ -1039,7 +1101,10 @@ impl SIDDPSX {
             } else {
                 self.texture = Some(ctx.load_texture("psx_frame", image, TextureOptions::NEAREST));
             }
-            // ColorImage/Texture upload owns its copy now; return the original Vec.
+            self.worker.frame_upload_us.store(
+                upload_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+                Ordering::Relaxed,
+            );
             let _ = self.worker.command_tx.try_send(WorkerCommand::RecycleFrame(frame.buffer));
         }
     }
@@ -1057,10 +1122,10 @@ impl eframe::App for SIDDPSX {
             self.toggle_pause();
         }
         if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::F4)) {
-            let current = self.worker.speed_percent.load(Ordering::Relaxed);
-            let next = if current == 0 { 100 } else { 0 };
-            self.worker.speed_percent.store(next, Ordering::Relaxed);
-            self.preferences.turbo_percent = next;
+            let current = self.worker.frame_cap_fps.load(Ordering::Relaxed);
+            let next = if current == 0 { 60 } else { 0 };
+            self.worker.frame_cap_fps.store(next, Ordering::Relaxed);
+            self.preferences.frame_cap_fps = next;
             self.save_preferences();
         }
         if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Tab)) {
@@ -1110,29 +1175,39 @@ impl eframe::App for SIDDPSX {
                         ui.close();
                     }
                     ui.separator();
-                    let mut turbo_percent = self.worker.speed_percent.load(Ordering::Relaxed);
-                    egui::ComboBox::from_id_salt("sidd_psx_turbo_speed")
-                        .selected_text(match turbo_percent {
-                            0 => "Maximum / Unthrottled".to_string(),
-                            value => format!("{:.2}×", value as f32 / 100.0),
+                    let mut frame_cap_fps = self.worker.frame_cap_fps.load(Ordering::Relaxed);
+                    egui::ComboBox::from_id_salt("sidd_psx_frame_cap")
+                        .selected_text(if frame_cap_fps == 0 {
+                            "Uncapped — maximum speed".to_string()
+                        } else {
+                            format!("{frame_cap_fps} FPS")
                         })
                         .show_ui(ui, |ui| {
                             for (value, label) in [
-                                (100, "1.00× — Normal"),
-                                (125, "1.25× — Turbo"),
-                                (150, "1.50× — Turbo"),
-                                (200, "2.00× — Turbo"),
-                                (300, "3.00× — Turbo"),
-                                (0, "Maximum — Unthrottled"),
+                                (30, "30 FPS"), (50, "50 FPS"),
+                                (60, "60 FPS — NTSC / audio"), (75, "75 FPS"),
+                                (90, "90 FPS"), (120, "120 FPS"), (144, "144 FPS"),
+                                (240, "240 FPS"), (0, "Uncapped — maximum speed"),
                             ] {
-                                ui.selectable_value(&mut turbo_percent, value, label);
+                                ui.selectable_value(&mut frame_cap_fps, value, label);
                             }
                         });
-                    if turbo_percent != self.worker.speed_percent.load(Ordering::Relaxed) {
-                        self.worker.speed_percent.store(turbo_percent, Ordering::Relaxed);
-                        self.preferences.turbo_percent = turbo_percent;
+                    if frame_cap_fps != 0 {
+                        ui.horizontal(|ui| {
+                            ui.label("Custom cap:");
+                            ui.add(egui::DragValue::new(&mut frame_cap_fps).range(1..=1000).suffix(" FPS"));
+                        });
+                    }
+                    if frame_cap_fps != self.worker.frame_cap_fps.load(Ordering::Relaxed) {
+                        self.worker.frame_cap_fps.store(frame_cap_fps, Ordering::Relaxed);
+                        self.preferences.frame_cap_fps = frame_cap_fps;
                         self.save_preferences();
                     }
+                    ui.label(if frame_cap_fps == 60 {
+                        "Audio synchronized at NTSC speed."
+                    } else {
+                        "Audio muted outside 60 FPS to preserve correct sample timing."
+                    });
                     if ui.button("Controller Settings…").clicked() {
                         self.controller_settings_open = true;
                         ui.close();
@@ -1213,15 +1288,11 @@ impl eframe::App for SIDDPSX {
             ui.horizontal(|ui| {
                 ui.label(&self.status);
                 ui.separator();
-                let speed = self.worker.speed_percent.load(Ordering::Relaxed);
-                ui.label(if speed == 0 { "Speed: MAX" } else { match speed {
-                    100 => "Speed: 1.0×",
-                    125 => "Speed: 1.25×",
-                    150 => "Speed: 1.5×",
-                    200 => "Speed: 2.0×",
-                    300 => "Speed: 3.0×",
-                    _ => "Speed: custom",
-                }});
+                let frame_cap = self.worker.frame_cap_fps.load(Ordering::Relaxed);
+                ui.label(if frame_cap == 0 { "Frame cap: OFF" } else { "Frame cap:" });
+                if frame_cap != 0 {
+                    ui.label(format!("{frame_cap} FPS"));
+                }
                 if self.bios.is_some() {
                     ui.colored_label(Color32::LIGHT_GREEN, "BIOS READY");
                 } else {
@@ -1233,14 +1304,17 @@ impl eframe::App for SIDDPSX {
                 }
                 if self.preferences.show_performance {
                     let work_us = self.worker.frame_work_us.load(Ordering::Relaxed);
+                    let average_us = self.worker.frame_average_us.load(Ordering::Relaxed);
+                    let upload_us = self.worker.frame_upload_us.load(Ordering::Relaxed);
+                    let dropped = self.worker.dropped_frames.load(Ordering::Relaxed);
                     if work_us > 0 {
-                        let target_us = 16_667.0_f32;
-                        let speed = (target_us / work_us as f32) * 100.0;
+                        let throughput_fps = 1_000_000.0 / average_us.max(1) as f32;
                         ui.separator();
                         ui.label(format!(
-                            "Core: {:.1} ms · {:.0}% of 60 Hz",
+                            "Core: {:.1} ms last / {:.1} ms avg · ~{throughput_fps:.1} max FPS · upload {:.1} ms · {dropped} dropped",
                             work_us as f32 / 1000.0,
-                            speed
+                            average_us as f32 / 1000.0,
+                            upload_us as f32 / 1000.0
                         ));
                     }
                 }
@@ -1260,6 +1334,7 @@ impl eframe::App for SIDDPSX {
             let mut use_vulkan = self.preferences.use_vulkan;
             let mut vsync = self.preferences.vsync;
             let mut prioritize_emulation = self.preferences.prioritize_emulation;
+            let mut frame_cap_fps = self.worker.frame_cap_fps.load(Ordering::Relaxed);
 
             egui::Window::new("Display & Performance Settings")
                 .open(&mut self.settings_open)
@@ -1299,13 +1374,26 @@ impl eframe::App for SIDDPSX {
                     ui.label("Graphics backend changes require restarting SIDD PSX.");
                     ui.separator();
 
+                    ui.heading("Emulation frame rate");
+                    ui.horizontal(|ui| {
+                        ui.label("Frame cap:");
+                        if frame_cap_fps == 0 {
+                            ui.strong("Uncapped");
+                        } else {
+                            ui.add(egui::DragValue::new(&mut frame_cap_fps).range(1..=1000).suffix(" FPS"));
+                        }
+                        if ui.button("Uncap").clicked() { frame_cap_fps = 0; }
+                    });
+                    ui.label("60 FPS matches NTSC timing. Higher caps run emulation faster than real time; uncapped removes frame pacing.");
+                    ui.separator();
+
                     ui.heading("Performance");
                     ui.checkbox(&mut low_power_display, "Low-power display (present every other frame)");
                     ui.checkbox(&mut show_performance, "Show core frame-time / speed meter");
                     ui.checkbox(&mut prioritize_emulation, "Prioritize emulation thread (Windows; restart required)");
                     ui.checkbox(&mut vsync, "Vertical sync (restart required)");
-                    ui.label("Turbo speed is available in Settings. Turbo above 1× mutes audio; Maximum removes frame pacing.");
-                    ui.label("Thread priority reduces scheduling delays; it cannot make sequential CPU instructions run on multiple cores.");
+                    ui.label("Audio is synchronized at 60 FPS and muted at other caps to avoid incorrect sample timing.");
+                    ui.label("The emulator thread uses the normal Windows scheduler across all available cores. The MIPS instruction stream is sequential.");
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("Current speed:");
@@ -1329,6 +1417,8 @@ impl eframe::App for SIDDPSX {
             self.preferences.use_vulkan = use_vulkan;
             self.preferences.vsync = vsync;
             self.preferences.prioritize_emulation = prioritize_emulation;
+            self.preferences.frame_cap_fps = frame_cap_fps.min(1000);
+            self.worker.frame_cap_fps.store(self.preferences.frame_cap_fps, Ordering::Relaxed);
             self.worker.low_power.store(low_power_display, Ordering::Relaxed);
 
             if self.preferences != old_preferences {
@@ -1524,7 +1614,7 @@ impl eframe::App for SIDDPSX {
                         ui.label("L1 / R1"); ui.label("Q / E"); ui.end_row();
                         ui.label("L2 / R2"); ui.label("1 / 3"); ui.end_row();
                         ui.label("Select / Start"); ui.label("Backspace / Enter"); ui.end_row();
-                        ui.label("Pause / Max speed"); ui.label("Ctrl+F3 / Ctrl+F4"); ui.end_row();
+                        ui.label("Pause / Toggle 60 FPS and uncapped"); ui.label("Ctrl+F3 / Ctrl+F4"); ui.end_row();
                         ui.label("Toggle Analog Mode"); ui.label("Ctrl+Tab"); ui.end_row();
                     });
                     ui.label("USB gamepads are also supported.");
@@ -1661,5 +1751,28 @@ fn main() -> eframe::Result {
                 }
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod performance_control_tests {
+    use super::{PadState, decode_pad_state, encode_pad_state};
+
+    #[test]
+    fn atomic_controller_snapshot_round_trips_every_field() {
+        let state = PadState {
+            buttons: 0xA55A,
+            analog: true,
+            left: (0x12, 0x34),
+            right: (0x56, 0x78),
+        };
+        assert_eq!(decode_pad_state(encode_pad_state(state)), state);
+    }
+
+    #[test]
+    fn default_controller_snapshot_keeps_all_buttons_released() {
+        let state = PadState::default();
+        assert_eq!(decode_pad_state(encode_pad_state(state)).buttons, 0xFFFF);
     }
 }

@@ -1,8 +1,8 @@
 [package]
 name = "sidd-psx"
-version = "0.2.5"
+version = "0.3.0"
 edition = "2024"
-description = "Native Windows PlayStation 1 emulator with configurable display and performance diagnostics"
+description = "Native Windows PlayStation 1 emulator with configurable frame pacing and performance telemetry"
 license = "GPL-3.0-only"
 
 [dependencies]
@@ -23,7 +23,7 @@ wgpu = { version = "27.0.1", default-features = false, features = ["std", "parki
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
