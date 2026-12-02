@@ -90,7 +90,21 @@ fn set_emulation_thread_priority(enabled: bool) {
 #[cfg(not(windows))]
 fn set_emulation_thread_priority(_enabled: bool) {}
 
+fn portable_data_dir(executable: &Path) -> Option<PathBuf> {
+    let application_dir = executable.parent()?;
+    application_dir
+        .join("portable.flag")
+        .is_file()
+        .then(|| application_dir.join("PortableData"))
+}
+
 fn app_data_dir() -> PathBuf {
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(portable_dir) = portable_data_dir(&executable)
+    {
+        return portable_dir;
+    }
+
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("SIDD PSX")
@@ -1634,10 +1648,21 @@ impl Drop for SIDDPSX {
 
 fn write_diagnostic_log(message: &str) {
     use std::io::Write as _;
+    const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
     let path = app_data_dir().join("startup.log");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+
+    // Keep the newest log plus one backup so a long-running emulator cannot
+    // grow its diagnostic file without bound.
+    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() >= MAX_LOG_BYTES) {
+        let backup = path.with_file_name("startup.log.1");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&path, backup);
+    }
+
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let elapsed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1774,5 +1799,34 @@ mod performance_control_tests {
     fn default_controller_snapshot_keeps_all_buttons_released() {
         let state = PadState::default();
         assert_eq!(decode_pad_state(encode_pad_state(state)).buttons, 0xFFFF);
+    }
+}
+
+
+#[cfg(test)]
+mod portable_mode_tests {
+    use super::portable_data_dir;
+    use std::fs;
+
+    #[test]
+    fn portable_marker_selects_data_folder_next_to_executable() {
+        let root = std::env::temp_dir().join(format!(
+            "sidd-psx-portable-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temporary application directory");
+        let executable = root.join("SIDD-PSX.exe");
+
+        assert_eq!(portable_data_dir(&executable), None);
+
+        fs::write(root.join("portable.flag"), "SIDD PSX portable mode\n")
+            .expect("write portable marker");
+        assert_eq!(
+            portable_data_dir(&executable),
+            Some(root.join("PortableData"))
+        );
+
+        fs::remove_dir_all(root).expect("remove temporary application directory");
     }
 }
