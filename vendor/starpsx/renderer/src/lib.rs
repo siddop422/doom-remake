@@ -108,24 +108,58 @@ impl Renderer {
     }
 
     #[must_use]
+    #[inline(always)]
     pub fn vram_read(&self, x: usize, y: usize) -> u16 {
-        let index = VRAM_WIDTH * y + x;
-        self.vram[index]
+        self.vram[VRAM_WIDTH * y + x]
     }
 
+    #[inline(always)]
     pub fn vram_write(&mut self, x: usize, y: usize, data: u16) {
         let index = VRAM_WIDTH * y + x;
         if self.ctx.preserve_masked_pixels && (self.vram[index] & 0x8000) != 0 {
             return;
         }
 
-        self.vram[index] = data | u16::from(self.ctx.force_set_masked_bit) << 15;
+        self.vram[index] = data | (u16::from(self.ctx.force_set_masked_bit) << 15);
     }
 
     pub fn vram_self_copy(&mut self, src: Vec2, dst: Vec2, size: Vec2) {
         let width = size.x as usize;
         let height = size.y as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
 
+        // The common GP0 VRAM-copy path does not preserve destination mask
+        // bits. Copy contiguous rows with memmove semantics instead of
+        // issuing two method calls and recomputing coordinates per pixel.
+        if !self.ctx.preserve_masked_pixels {
+            let source_x = src.x as usize;
+            let source_y = src.y as usize;
+            let destination_x = dst.x as usize;
+            let destination_y = dst.y as usize;
+            let force_mask = self.ctx.force_set_masked_bit;
+            let rows: Box<dyn Iterator<Item = usize>> = if destination_y > source_y {
+                Box::new((0..height).rev())
+            } else {
+                Box::new(0..height)
+            };
+
+            for row in rows {
+                let source_start = (source_y + row) * VRAM_WIDTH + source_x;
+                let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
+                self.vram.copy_within(source_start..source_start + width, destination_start);
+                if force_mask {
+                    for pixel in &mut self.vram[destination_start..destination_start + width] {
+                        *pixel |= 0x8000;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Preserve-mask mode is destination-dependent and must keep the
+        // original pixel-order semantics.
         for y in 0..height {
             for x in 0..width {
                 let pixel = self.vram_read(src.x as usize + x, src.y as usize + y);
@@ -155,28 +189,32 @@ impl Renderer {
         match self.ctx.display_depth {
             utils::DisplayDepth::D15 => {
                 if interlaced {
-                    // Draw alternating odd/even lines every frame
+                    // Convert contiguous VRAM rows without per-pixel coordinate
+                    // multiplies or repeated renderer method calls.
                     for y in (usize::from(draw_odd)..height).step_by(2) {
-                        for x in 0..width {
-                            let pixel = self.vram_read(sx + x, sy + y);
-                            let index = y * width + x;
-                            self.frame.rgba[index] = Color::new_5bit(pixel).with_full_alpha();
+                        let source_start = (sy + y) * VRAM_WIDTH + sx;
+                        let source = &self.vram[source_start..source_start + width];
+                        let destination_start = y * width;
+                        let destination = &mut self.frame.rgba[destination_start..destination_start + width];
+                        for (output, pixel) in destination.iter_mut().zip(source.iter().copied()) {
+                            *output = Color::new_5bit(pixel).with_full_alpha();
                         }
                     }
                 } else {
                     for y in 0..height {
-                        let base_y = y * 2;
-
-                        for x in 0..width {
-                            let pixel = self.vram_read(sx + x, sy + y);
-                            let index = base_y * width + x;
-                            self.frame.rgba[index] = Color::new_5bit(pixel).with_full_alpha();
+                        let source_start = (sy + y) * VRAM_WIDTH + sx;
+                        let source = &self.vram[source_start..source_start + width];
+                        let destination_start = y * 2 * width;
+                        let destination = &mut self.frame.rgba[destination_start..destination_start + width];
+                        for (output, pixel) in destination.iter_mut().zip(source.iter().copied()) {
+                            *output = Color::new_5bit(pixel).with_full_alpha();
                         }
 
-                        // Non interlaced displays have each row duplicated
-                        let start = base_y * width;
-                        let end = start + width;
-                        self.frame.rgba.copy_within(start..end, end);
+                        // Progressive PS1 output duplicates each scanline.
+                        self.frame.rgba.copy_within(
+                            destination_start..destination_start + width,
+                            destination_start + width,
+                        );
                     }
                 }
             }
@@ -328,6 +366,9 @@ impl Renderer {
         side: Vec2,
         color: Color,
     ) {
+        if side.x <= 0 || side.y <= 0 {
+            return;
+        }
         r += self.ctx.drawing_area_offset;
 
         let Some((min_x, min_y, max_x, max_y)) =
@@ -336,17 +377,31 @@ impl Renderer {
             return;
         };
 
+        let preserve_mask = self.ctx.preserve_masked_pixels;
+        let force_mask = self.ctx.force_set_masked_bit;
+        let span = max_x - min_x + 1;
+
+        // Flat opaque fills are extremely common in PS1 menus and 2D scenes.
+        // Fill each contiguous row directly when no destination mask test is
+        // required; the slow path remains for blending and mask preservation.
+        if !SEMI_TRANS && !preserve_mask {
+            let pixel = color.to_5bit(Some(force_mask));
+            for y in min_y..=max_y {
+                let start = y * VRAM_WIDTH + min_x;
+                self.vram[start..start + span].fill(pixel);
+            }
+            return;
+        }
+
+        let transparency_weights = self.ctx.rect_texture.transparency_weights;
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                let mut color = color;
+                let mut output = color;
                 if SEMI_TRANS {
                     let old = self.vram_read(x, y);
-                    color.blend_screen(
-                        Color::new_5bit(old),
-                        self.ctx.rect_texture.transparency_weights,
-                    );
+                    output.blend_screen(Color::new_5bit(old), transparency_weights);
                 }
-                self.vram_write(x, y, color.to_5bit(Some(self.ctx.force_set_masked_bit)));
+                self.vram_write(x, y, output.to_5bit(Some(force_mask)));
             }
         }
     }
@@ -928,5 +983,88 @@ impl Renderer {
             u_row += u_dy;
             v_row += v_dy;
         }
+    }
+}
+
+
+#[cfg(test)]
+mod performance_path_tests {
+    use super::{Renderer, VRAM_WIDTH};
+    use crate::utils::Color;
+    use crate::vec2::Vec2;
+
+    #[test]
+    fn opaque_rectangle_row_fill_sets_every_pixel_and_force_mask() {
+        let mut renderer = Renderer::default();
+        renderer.ctx.drawing_area_bottom_right = Vec2::new(15, 15);
+        renderer.ctx.force_set_masked_bit = true;
+        let color = Color { r: 248, g: 64, b: 32, m: 0 };
+
+        renderer.draw_rectangle::<false>(Vec2::new(3, 4), Vec2::new(5, 3), color);
+        let expected = color.to_5bit(Some(true));
+
+        for y in 4..7 {
+            for x in 3..8 {
+                assert_eq!(renderer.vram_read(x, y), expected);
+            }
+        }
+        assert_eq!(renderer.vram_read(2, 4), 0);
+        assert_eq!(renderer.vram_read(8, 4), 0);
+    }
+
+    #[test]
+    fn opaque_rectangle_respects_preserved_destination_mask_bits() {
+        let mut renderer = Renderer::default();
+        renderer.ctx.drawing_area_bottom_right = Vec2::new(15, 15);
+        renderer.ctx.preserve_masked_pixels = true;
+        renderer.vram_write(4, 4, 0x8001);
+        renderer.draw_rectangle::<false>(
+            Vec2::new(4, 4),
+            Vec2::new(2, 1),
+            Color { r: 255, g: 0, b: 0, m: 0 },
+        );
+
+        assert_eq!(renderer.vram_read(4, 4), 0x8001);
+        assert_ne!(renderer.vram_read(5, 4), 0);
+    }
+
+    #[test]
+    fn vram_copy_handles_vertical_overlap_and_force_mask() {
+        let mut renderer = Renderer::default();
+        for y in 0..3 {
+            for x in 0..4 {
+                renderer.vram_write(x, y, (y * 16 + x + 1) as u16);
+            }
+        }
+        renderer.ctx.force_set_masked_bit = true;
+
+        // Destination is below and overlaps the source. Rows must be copied
+        // bottom-up, as in memmove, or the second source row would be lost.
+        renderer.vram_self_copy(Vec2::new(0, 0), Vec2::new(0, 1), Vec2::new(4, 2));
+        for x in 0..4 {
+            assert_eq!(renderer.vram_read(x, 1), 0x8000 | (x + 1) as u16);
+            assert_eq!(renderer.vram_read(x, 2), 0x8000 | (16 + x + 1) as u16);
+        }
+    }
+
+    #[test]
+    fn vram_copy_fast_path_matches_row_major_non_overlapping_copy() {
+        let mut renderer = Renderer::default();
+        for y in 0..4 {
+            for x in 0..8 {
+                renderer.vram_write(x, y, (y * 16 + x) as u16);
+            }
+        }
+        renderer.vram_self_copy(Vec2::new(1, 1), Vec2::new(3, 0), Vec2::new(3, 3));
+        for y in 0..3 {
+            for x in 0..3 {
+                assert_eq!(renderer.vram_read(3 + x, y), ((y + 1) * 16 + (x + 1)) as u16);
+            }
+        }
+    }
+
+    #[test]
+    fn row_copy_uses_the_expected_vram_stride() {
+        assert_eq!(VRAM_WIDTH, 1024);
     }
 }
