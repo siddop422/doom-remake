@@ -72,7 +72,7 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $portableRoot "PortableData") | Out-Null
           Set-Content -Path (Join-Path $portableRoot "PortableData/README.txt") -Value "SIDD PSX stores settings, controller mappings, memory cards and logs here. Keep this folder with the portable app." -Encoding utf8
 
-          $portableZip = "dist/SIDD-PSX-v$version-Windows-x64-Portable.zip"
+          $portableZip = "dist/SIDD-PSX-Windows-x64.zip"
           Compress-Archive -Path $portableRoot -DestinationPath $portableZip -CompressionLevel Optimal
 
           Write-Host "Portable folder assembled at $portableRoot"
@@ -104,7 +104,14 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          $portableRoot = Join-Path $PWD "dist/portable/SIDD-PSX-v$version"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipExtractRoot = Join-Path $PWD "portable-zip-smoke-test"
+          $portableZip = Join-Path $PWD "dist/SIDD-PSX-Windows-x64.zip"
+          [IO.Compression.ZipFile]::ExtractToDirectory($portableZip, $zipExtractRoot)
+          $portableRoot = Join-Path $zipExtractRoot "SIDD-PSX-v$version"
+          if (!(Test-Path (Join-Path $portableRoot "portable.flag")) -or !(Test-Path (Join-Path $portableRoot "SIDD-PSX.exe"))) {
+            throw "The portable ZIP did not contain the expected self-contained SIDD PSX folder."
+          }
 
           $process = Start-Process -FilePath (Join-Path $PWD "dist/SIDD-PSX.exe") -PassThru
           Start-Sleep -Seconds 5
@@ -147,7 +154,7 @@ jobs:
           name: SIDD-PSX-Windows-x64
           path: |
             dist/SIDD-PSX.exe
-            dist/SIDD-PSX-v*-Windows-x64-Portable.zip
+            dist/SIDD-PSX-Windows-x64.zip
             dist/SIDD-PSX-Setup-v*.exe
             dist/portable/**
             dist/installer-files/**
