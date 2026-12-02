@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Process every hardware event that is due before allowing another CPU instruction to run, including events sharing the same deadline.
+- Advance the interpreter in bounded blocks that stop at the next scheduled device deadline instead of unconditional 40-cycle jumps.
+- Anchor repeating scheduler events to their previous scheduled deadline to prevent cumulative drift when the system clock reaches them late.
+- Preserve stable insertion order for events at the same cycle and add scheduler regression tests for deadline drift, ordering and zero-period repeats.
+- Add portable mode using a `portable.flag` marker; settings, controller mappings, memory cards and diagnostic logs are kept in the adjacent `PortableData` folder.
+- Rotate the startup diagnostic log at 1 MiB and retain one backup.
+- Package the Windows release as a complete portable folder ZIP and a per-user Windows installer, while retaining the standalone EXE as an optional smaller download.
+- Keep the current fixed two-cycle instruction approximation explicit; full cycle-accurate timing, DMA arbitration and a dynarec are not claimed in this release.
+
 ## 0.3.0
 
 - Replace the old fixed turbo multiplier with a user-defined 1–1000 FPS emulation cap and a true uncapped mode; migrate existing v0.2.x settings automatically.
