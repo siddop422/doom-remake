@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- Replace the old fixed turbo multiplier with a user-defined 1–1000 FPS emulation cap and a true uncapped mode; migrate existing v0.2.x settings automatically.
+- Add deadline-based frame pacing with a short precision tail, overrun recovery and audio synchronization at the native 60 FPS rate.
+- Remove the controller-state mutex from the emulation hot path and publish a compact atomic input snapshot instead.
+- Add smoothed core frame-time, estimated maximum emulation FPS, frontend upload-time and dropped-presentation-frame telemetry.
+- Optimize opaque software-GPU rectangle fills with contiguous row writes, and use bulk row copies for non-overlapping VRAM copies while preserving existing overlap/mask semantics.
+- Convert 15-bit display framebuffers through contiguous row slices instead of repeated per-pixel coordinate reads.
+- Remove an unnecessary Clone implementation from the owned frame-packet transport.
+- Use full release LTO and keep the standalone Windows EXE under the existing 20 MiB gate.
+- Document that the MIPS instruction stream remains sequential; no unsafe CPU parallelism or unverified dynarec is claimed.
+
 ## 0.2.5
 
 - Fix startup failures caused by an unavailable or broken graphics backend: try the preferred OpenGL/WGPU presenter, then fall back to the other backend.
