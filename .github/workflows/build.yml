@@ -199,7 +199,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/SIDD-PSX.exe
-            dist/SIDD-PSX-v*-Windows-x64-Portable.zip
+            dist/SIDD-PSX-Windows-x64.zip
             dist/SIDD-PSX-Setup-v*.exe
             dist/README.md
             dist/CHANGELOG.md
