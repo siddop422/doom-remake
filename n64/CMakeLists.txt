@@ -8,6 +8,9 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 option(SIDD64_ENABLE_MINIDUMPS "Write Windows minidumps after an unhandled crash" ON)
 
@@ -72,7 +75,6 @@ if(MSVC)
   target_compile_options(sidd64 PRIVATE /W4 /permissive- /EHsc /O2 /Gy /Gw)
   target_link_options(sidd64 PRIVATE /OPT:REF /OPT:ICF)
   set_property(TARGET sidd64 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-  set_property(TARGET sidd64 PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 set_target_properties(sidd64 PROPERTIES
