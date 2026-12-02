@@ -139,19 +139,26 @@ impl Renderer {
             let destination_x = dst.x as usize;
             let destination_y = dst.y as usize;
             let force_mask = self.ctx.force_set_masked_bit;
-            let rows: Box<dyn Iterator<Item = usize>> = if destination_y > source_y {
-                Box::new((0..height).rev())
+            if destination_y > source_y {
+                for row in (0..height).rev() {
+                    let source_start = (source_y + row) * VRAM_WIDTH + source_x;
+                    let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
+                    self.vram.copy_within(source_start..source_start + width, destination_start);
+                    if force_mask {
+                        for pixel in &mut self.vram[destination_start..destination_start + width] {
+                            *pixel |= 0x8000;
+                        }
+                    }
+                }
             } else {
-                Box::new(0..height)
-            };
-
-            for row in rows {
-                let source_start = (source_y + row) * VRAM_WIDTH + source_x;
-                let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
-                self.vram.copy_within(source_start..source_start + width, destination_start);
-                if force_mask {
-                    for pixel in &mut self.vram[destination_start..destination_start + width] {
-                        *pixel |= 0x8000;
+                for row in 0..height {
+                    let source_start = (source_y + row) * VRAM_WIDTH + source_x;
+                    let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
+                    self.vram.copy_within(source_start..source_start + width, destination_start);
+                    if force_mask {
+                        for pixel in &mut self.vram[destination_start..destination_start + width] {
+                            *pixel |= 0x8000;
+                        }
                     }
                 }
             }
