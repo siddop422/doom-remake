@@ -143,7 +143,11 @@ impl Renderer {
         // Fast bulk row copies are only used when source and destination do
         // not overlap. Overlapping copies retain the established forward pixel
         // order, which can be observable to software using the PS1 GPU copy op.
-        if !self.ctx.preserve_masked_pixels && !overlaps {
+        let fast_bounds_valid = source_x + width <= VRAM_WIDTH
+            && destination_x + width <= VRAM_WIDTH
+            && source_y + height <= VRAM_HEIGHT
+            && destination_y + height <= VRAM_HEIGHT;
+        if !self.ctx.preserve_masked_pixels && !overlaps && fast_bounds_valid {
             for row in 0..height {
                 let source_start = (source_y + row) * VRAM_WIDTH + source_x;
                 let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
