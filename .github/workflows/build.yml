@@ -45,7 +45,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          New-Item -ItemType Directory -Force dist | Out-Null
+          $distRoot = Join-Path $PWD "dist"
+          New-Item -ItemType Directory -Force $distRoot | Out-Null
 
           # Keep the standalone build available, but also assemble a full portable folder.
           Copy-Item target/release/sidd-psx.exe dist/SIDD-PSX.exe
@@ -63,7 +64,7 @@ jobs:
           $docs = @("README.md", "CHANGELOG.md", "LICENSE-STARPSX", "THIRD_PARTY_NOTICES.md")
           Copy-Item $docs -Destination $portableRoot
           Copy-Item $docs -Destination $installerRoot
-          Copy-Item $docs -Destination $dist
+          Copy-Item $docs -Destination $distRoot
           Copy-Item target/release/sidd-psx.exe (Join-Path $portableRoot "SIDD-PSX.exe")
           Copy-Item target/release/sidd-psx.exe (Join-Path $installerRoot "SIDD-PSX.exe")
           Copy-Item installer/PORTABLE-README.txt (Join-Path $portableRoot "README-FIRST.txt")
