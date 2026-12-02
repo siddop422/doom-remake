@@ -202,6 +202,31 @@ impl System {
         SystemSnapshot { cpu, spu, gpu, ins }
     }
 
+    fn process_event(&mut self, event: Event, show_vram: bool) {
+        match event {
+            Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
+            Event::VBlankEnd => self.exit_vsync(),
+            Event::HBlankStart => self.enter_hsync(),
+            Event::HBlankEnd => Timers::exit_hsync(self),
+            Event::Timer(which) => Timers::process_interrupt(self, which),
+            Event::SerialSend => Sio0::process_serial_send(self),
+            Event::CdromResultIrq(which) => CdRom::handle_response(self, which),
+            Event::DsrOff => self.sio0.turn_off_dsr(),
+            Event::SpuTick => self.audio_samples.push(Spu::tick(self)),
+        }
+    }
+
+    /// Process every hardware event whose deadline has arrived.
+    ///
+    /// This is deliberately separate from CPU execution: two devices can
+    /// schedule work for the same system cycle and both must be serviced
+    /// before another instruction is allowed to run.
+    fn process_due_events(&mut self, show_vram: bool) {
+        while let Some(event) = self.scheduler.get_next_event() {
+            self.process_event(event, show_vram);
+        }
+    }
+
     // Run emulator for one frame
     /// Return a displayed framebuffer to the software renderer's reuse pool.
     pub fn recycle_frame_buffer(&mut self, frame: FrameBuffer) {
@@ -211,54 +236,31 @@ impl System {
     pub fn run_frame(&mut self, show_vram: bool) {
         self.audio_samples.clear();
 
-        while self.audio_samples.len() != SAMPLES_PER_FRAME {
-            if let Some(event) = self.scheduler.get_next_event() {
-                match event {
-                    Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
-                    Event::VBlankEnd => self.exit_vsync(),
-                    Event::HBlankStart => self.enter_hsync(),
-                    Event::HBlankEnd => Timers::exit_hsync(self),
-                    Event::Timer(x) => Timers::process_interrupt(self, x),
-                    Event::SerialSend => Sio0::process_serial_send(self),
-                    Event::CdromResultIrq(x) => CdRom::handle_response(self, x),
-                    Event::DsrOff => self.sio0.turn_off_dsr(),
-                    Event::SpuTick => {
-                        let samples = Spu::tick(self);
-                        self.audio_samples.push(samples);
-                    }
-                }
+        while self.audio_samples.len() < SAMPLES_PER_FRAME {
+            self.process_due_events(show_vram);
+            if self.audio_samples.len() >= SAMPLES_PER_FRAME {
+                break;
             }
 
-            // Run instructions in blocks of 20
-            for _ in 0..20 {
+            // The interpreter currently models a fixed two-cycle instruction.
+            // Run no more than 20 at once, and stop at the next device deadline
+            // instead of advancing the scheduler in unconditional 40-cycle jumps.
+            let cycles_to_event = self.scheduler.cycles_until_next_event().unwrap_or(40);
+            let instructions = cycles_to_event.div_ceil(2).clamp(1, 20) as usize;
+
+            for _ in 0..instructions {
                 Cpu::run_next_instruction(self);
                 self.check_for_tty_output_if_needed();
             }
 
-            // Fixed 2 CPI right now
-            self.scheduler.advance(40);
+            self.scheduler.advance((instructions * 2) as u64);
         }
     }
 
     pub fn step_instruction(&mut self, show_vram: bool) {
-        if let Some(event) = self.scheduler.get_next_event() {
-            match event {
-                Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
-                Event::VBlankEnd => self.exit_vsync(),
-                Event::HBlankStart => self.enter_hsync(),
-                Event::HBlankEnd => Timers::exit_hsync(self),
-                Event::Timer(x) => Timers::process_interrupt(self, x),
-                Event::SerialSend => Sio0::process_serial_send(self),
-                Event::CdromResultIrq(x) => CdRom::handle_response(self, x),
-                Event::DsrOff => self.sio0.turn_off_dsr(),
-                Event::SpuTick => {
-                    // Tick the spu but ignore the samples
-                    let _ = Spu::tick(self);
-                }
-            }
-        }
+        self.process_due_events(show_vram);
 
-        // Fixed 2 CPI right now
+        // Fixed 2 CPI right now; instruction-specific timing is still future work.
         Cpu::run_next_instruction(self);
         self.scheduler.advance(2);
 
