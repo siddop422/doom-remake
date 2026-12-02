@@ -7,6 +7,7 @@
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_sdlrenderer3.h>
 #include <windows.h>
+#include <iterator>
 
 namespace {
 void apply_style() {
@@ -70,12 +71,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto settings_path = data_dir / "settings.ini";
     settings.load(settings_path);
 
+    SDL_SetAppMetadata("SIDD64", "0.1.0", "com.sidd.sidd64");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         logger().error(std::string("SDL initialization failed: ") + SDL_GetError());
         MessageBoxA(nullptr, SDL_GetError(), "SIDD64 startup error", MB_ICONERROR | MB_OK);
         return 1;
     }
-    SDL_SetAppMetadata("SIDD64", "0.1.0", "com.sidd.sidd64");
     SDL_Window* window = SDL_CreateWindow(
         "SIDD64 — Nintendo 64 Emulator", 1280, 800,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
