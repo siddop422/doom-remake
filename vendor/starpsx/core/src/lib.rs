@@ -202,7 +202,7 @@ impl System {
         SystemSnapshot { cpu, spu, gpu, ins }
     }
 
-    fn process_event(&mut self, event: Event, show_vram: bool) {
+    fn process_event(&mut self, event: Event, show_vram: bool, collect_audio: bool) {
         match event {
             Event::VBlankStart => self.frame_buffer = Some(self.enter_vsync(show_vram)),
             Event::VBlankEnd => self.exit_vsync(),
@@ -214,7 +214,9 @@ impl System {
             Event::DsrOff => self.sio0.turn_off_dsr(),
             Event::SpuTick => {
                 let samples = Spu::tick(self);
-                self.audio_samples.push(samples);
+                if collect_audio {
+                    self.audio_samples.push(samples);
+                }
             }
         }
     }
@@ -224,9 +226,9 @@ impl System {
     /// This is deliberately separate from CPU execution: two devices can
     /// schedule work for the same system cycle and both must be serviced
     /// before another instruction is allowed to run.
-    fn process_due_events(&mut self, show_vram: bool) {
+    fn process_due_events(&mut self, show_vram: bool, collect_audio: bool) {
         while let Some(event) = self.scheduler.get_next_event() {
-            self.process_event(event, show_vram);
+            self.process_event(event, show_vram, collect_audio);
         }
     }
 
@@ -240,7 +242,7 @@ impl System {
         self.audio_samples.clear();
 
         while self.audio_samples.len() < SAMPLES_PER_FRAME {
-            self.process_due_events(show_vram);
+            self.process_due_events(show_vram, true);
             if self.audio_samples.len() >= SAMPLES_PER_FRAME {
                 break;
             }
@@ -261,7 +263,7 @@ impl System {
     }
 
     pub fn step_instruction(&mut self, show_vram: bool) {
-        self.process_due_events(show_vram);
+        self.process_due_events(show_vram, false);
 
         // Fixed 2 CPI right now; instruction-specific timing is still future work.
         Cpu::run_next_instruction(self);
