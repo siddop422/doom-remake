@@ -176,7 +176,6 @@ fn save_ui_preferences(path: &Path, prefs: UiPreferences) {
     let _ = std::fs::write(path, contents);
 }
 
-#[derive(Clone)]
 struct FramePacket {
     buffer: starpsx_renderer::FrameBuffer,
 }
