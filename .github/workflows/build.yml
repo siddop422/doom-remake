@@ -57,6 +57,7 @@ jobs:
           $docs = @("README.md", "CHANGELOG.md", "LICENSE-STARPSX", "THIRD_PARTY_NOTICES.md")
           Copy-Item $docs -Destination $portableRoot
           Copy-Item $docs -Destination $installerRoot
+          Copy-Item $docs -Destination $dist
           Copy-Item target/release/sidd-psx.exe (Join-Path $portableRoot "SIDD-PSX.exe")
           Copy-Item target/release/sidd-psx.exe (Join-Path $installerRoot "SIDD-PSX.exe")
           Copy-Item installer/PORTABLE-README.txt (Join-Path $portableRoot "README-FIRST.txt")
@@ -158,7 +159,6 @@ jobs:
             dist/SIDD-PSX.exe
             dist/SIDD-PSX-v*-Windows-x64-Portable.zip
             dist/SIDD-PSX-Setup-v*.exe
-            dist/portable/**
             dist/README.md
             dist/CHANGELOG.md
             dist/LICENSE-STARPSX
