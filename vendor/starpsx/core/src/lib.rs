@@ -212,7 +212,10 @@ impl System {
             Event::SerialSend => Sio0::process_serial_send(self),
             Event::CdromResultIrq(which) => CdRom::handle_response(self, which),
             Event::DsrOff => self.sio0.turn_off_dsr(),
-            Event::SpuTick => self.audio_samples.push(Spu::tick(self)),
+            Event::SpuTick => {
+                let samples = Spu::tick(self);
+                self.audio_samples.push(samples);
+            }
         }
     }
 
