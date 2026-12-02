@@ -11,6 +11,12 @@ on:
 permissions:
   contents: write
 
+# Only the newest push for a branch should build/publish; this prevents an
+# older commit from racing a newer version-branch release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     name: Windows x64 native desktop app
@@ -146,8 +152,27 @@ jobs:
             dist/installer-files/**
           if-no-files-found: error
           retention-days: 14
+      - name: Verify version branch still points at this commit
+        id: release_guard
+        if: startsWith(github.ref, 'refs/heads/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/ref/heads/$env:GITHUB_REF_NAME"
+          $branch = Invoke-RestMethod -Uri $uri -Headers $headers
+          $isLatest = $branch.object.sha -eq $env:GITHUB_SHA
+          Write-Host "Branch head: $($branch.object.sha)"
+          Write-Host "This run:    $env:GITHUB_SHA"
+          "is_latest=$($isLatest.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/v') && github.ref_type == 'branch')
+        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/v') && github.ref_type == 'branch' && steps.release_guard.outputs.is_latest == 'true')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
