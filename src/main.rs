@@ -180,7 +180,7 @@ struct FramePacket {
     buffer: starpsx_renderer::FrameBuffer,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PadState {
     buttons: u16,
     analog: bool,
