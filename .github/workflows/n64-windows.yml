@@ -7,7 +7,6 @@ on:
       - "n64/**"
       - ".github/workflows/n64-windows.yml"
   pull_request:
-    branches: [n64-emulator]
     paths:
       - "n64/**"
       - ".github/workflows/n64-windows.yml"
