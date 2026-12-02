@@ -1720,11 +1720,13 @@ fn main() -> eframe::Result {
     if prefer_wgpu {
         unsafe { std::env::set_var("WGPU_BACKEND", "dx12,vulkan"); }
     }
-    write_diagnostic_log(if prefer_wgpu {
-        "Starting SIDD PSX. Preferred renderer: WGPU/Vulkan."
-    } else {
-        "Starting SIDD PSX. Preferred renderer: OpenGL."
-    });
+    write_diagnostic_log(&format!(
+        "Starting SIDD PSX v{} on {} ({}). Preferred renderer: {}.",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if prefer_wgpu { "WGPU/Vulkan" } else { "OpenGL" }
+    ));
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_native_with_renderer(primary, preferences)
     }));
