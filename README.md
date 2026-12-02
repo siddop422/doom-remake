@@ -13,25 +13,27 @@ Open the [GitHub Releases page](https://github.com/siddop422/doom-remake/release
 1. Open **System → Load BIOS…** and select a legally dumped 512 KiB PlayStation BIOS.
 2. Choose **System → Load Game…** and open one of your own PS1 games.
 3. For multi-track discs, select the `.cue` file with its referenced track files in the same folder. Single-file raw `.bin` / `.img` / `.mdf` images and 2048-byte `.iso` images are supported. ISO sectors are wrapped into raw CD sectors before loading.
-4. Use **Settings → Low-power display** on slower PCs. It skips alternate frontend display uploads; the emulation core still executes every frame. Turbo speed is configurable in Settings; F4 toggles between normal pacing and unthrottled mode.
+4. Use **Settings → Low-power display** only when you need to reduce frontend uploads; it does not skip emulated hardware frames. The frame-rate cap is configurable from 1 to 1000 FPS, or set to **Uncapped**. Ctrl+F4 toggles 60 FPS and uncapped pacing.
 
 The BIOS and commercial game files are not included.
 
 ## Display and performance controls
 
-Open **Settings → Display & Performance…** to change the desktop window size (640×480 through 1366×768), preserve the game's output aspect ratio, enable integer pixel scaling, choose the desktop output renderer (OpenGL or Vulkan via WGPU, with a Direct3D 12 fallback on Windows), toggle VSync, prioritize the Windows emulation thread, turn low-power frame presentation on/off, and show a live CPU-core frame-time/speed meter. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`. Graphics renderer and VSync changes require restarting the app. **OpenGL/Vulkan here are desktop presentation backends, not alternate PS1 hardware renderers.**
+Open **Settings → Display & Performance…** to change the desktop window size, preserve the game's output aspect ratio, enable integer pixel scaling, choose the desktop output renderer (OpenGL or Vulkan via WGPU, with a Direct3D 12 fallback on Windows), toggle VSync, prioritize the Windows emulation thread, set a custom 1–1000 FPS cap or uncapped mode, and inspect core/texture-upload timings plus dropped presentation frames. Settings are saved in `%LOCALAPPDATA%\SIDD PSX\settings.ini`. Graphics renderer and VSync changes require restarting the app. **OpenGL/Vulkan here are desktop presentation backends, not alternate PS1 hardware renderers.**
 
-Normal presentation is now the default: low-power mode is OFF at first launch, so the frontend no longer silently displays only every other frame. The performance meter reports the measured time spent emulating one frame and its approximate percentage of the 60 Hz target. A value below 100% means the current core cannot keep up with real-time speed.
+Normal presentation is now the default: low-power mode is OFF at first launch, so the frontend no longer silently displays only every other frame. The performance meter reports last and average core-frame time, estimated maximum core FPS, frontend texture-upload time and dropped presentation frames. A 60 FPS cap needs the core to finish each frame in about 16.67 ms or less. Uncapped mode removes the wall-clock wait but does not make the MIPS interpreter execute faster.
 
 **Important:** these are desktop output-size/scaling controls. The emulator still uses the PS1's native framebuffer; true 2×/4× internal 3D upscaling needs a different GPU renderer and is not claimed here.
 
 ## Performance, graphics and controller settings
 
-- The MIPS interpreter now commits only GPRs written by an instruction rather than copying all 32 registers after every instruction; common RAM/BIOS/scratchpad instruction fetches and fixed-width reads use shorter paths. Normal progressive display frames are now handed to the frontend through a reusable buffer pool, avoiding the full-frame pixel Vec clone at each VBlank. Interlaced output retains a safe field-history copy path.
+- The MIPS interpreter commits only GPRs written by an instruction rather than copying all 32 registers after every instruction; common RAM/BIOS/scratchpad instruction fetches and fixed-width reads use shorter paths. Normal progressive display frames are handed to the frontend through a reusable buffer pool. Interlaced output retains a safe field-history copy path.
 - BIOS TTY output is checked only when execution reaches the relevant A0/B0 vectors, not after every instruction.
-- On Windows, the dedicated emulation thread can request above-normal scheduler priority. This may reduce scheduling delays, but it does not overclock the CPU or parallelize a sequential MIPS instruction stream.
-- Speed options: 1×, 1.25×, 1.5×, 2×, 3× and unthrottled. Turbo/unthrottled modes mute audio and only change wall-clock pacing; they do not reduce the time needed to execute one emulated frame.
+- On Windows, the dedicated emulation thread can request above-normal scheduler priority. The OS may schedule it on any available logical CPU; the MIPS instruction stream itself remains sequential and cannot safely be split across cores without a recompiler and hardware synchronization.
+- Frame pacing supports a user-defined 1–1000 FPS cap or uncapped execution. The cap controls wall-clock pacing; it cannot make a frame finish faster than the core can execute it. Audio is synchronized at 60 FPS and muted at other rates because the current core emits a fixed 735 stereo samples per NTSC frame.
 - The desktop output renderer can be selected between OpenGL (Glow) and Vulkan (wgpu). VSync is configurable. These renderers draw the desktop app/game image only; the PS1 GPU still uses the current CPU software renderer.
+- Opaque rectangle fills and non-overlapping VRAM copies use contiguous row operations; overlapping copies keep the previous forward pixel order. 15-bit display output is converted from contiguous VRAM rows.
+- Controller input reaches the emulation thread through one packed atomic snapshot rather than a mutex. The status bar reports last/average core time, estimated maximum core FPS, texture-upload time and dropped presentation frames.
 - Controller Mapping includes editable keyboard and gamepad assignments for every PS1 button, code-drawn symbol icons, per-button clear/remap controls, automatic local persistence, preset save/load, and portable .psxctl import/export. Analog-stick deadzone and independent left/right Y-axis inversion remain available.
 
 ## Performance and stability updates
