@@ -202,7 +202,7 @@ impl Default for PadState {
 #[inline]
 fn encode_pad_state(state: PadState) -> u64 {
     u64::from(state.buttons)
-        | (u64::from(state.analog) << 16)
+        | ((state.analog as u64) << 16)
         | (u64::from(state.left.0) << 17)
         | (u64::from(state.left.1) << 25)
         | (u64::from(state.right.0) << 33)
@@ -1184,7 +1184,7 @@ impl eframe::App for SIDDPSX {
                         })
                         .show_ui(ui, |ui| {
                             for (value, label) in [
-                                (30, "30 FPS"), (50, "50 FPS — PAL"),
+                                (30, "30 FPS"), (50, "50 FPS"),
                                 (60, "60 FPS — NTSC / audio"), (75, "75 FPS"),
                                 (90, "90 FPS"), (120, "120 FPS"), (144, "144 FPS"),
                                 (240, "240 FPS"), (0, "Uncapped — maximum speed"),
