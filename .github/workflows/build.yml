@@ -11,6 +11,12 @@ on:
 permissions:
   contents: write
 
+# Only the newest push for a branch should build/publish; this prevents an
+# older commit from racing a newer version-branch release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     name: Windows x64 native desktop app
@@ -34,10 +40,15 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release
-      - name: Package executable and enforce size limit
+      - name: Package portable folder and installer payload
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $distRoot = Join-Path $PWD "dist"
+          New-Item -ItemType Directory -Force $distRoot | Out-Null
+
+          # Keep the standalone build available, but also assemble a full portable folder.
           Copy-Item target/release/sidd-psx.exe dist/SIDD-PSX.exe
           $bytes = (Get-Item dist/SIDD-PSX.exe).Length
           $limit = 20 * 1024 * 1024
@@ -45,40 +56,140 @@ jobs:
           if ($bytes -gt $limit) {
             throw "SIDD-PSX.exe exceeds the 20 MiB application limit ($bytes > $limit bytes)."
           }
-          Compress-Archive -Path dist/SIDD-PSX.exe -DestinationPath dist/SIDD-PSX-Windows-x64.zip -CompressionLevel Optimal
-          Copy-Item README.md, CHANGELOG.md, LICENSE-STARPSX, THIRD_PARTY_NOTICES.md dist/
-      - name: Smoke-test native Windows app startup
+
+          $portableRoot = Join-Path $PWD "dist/portable/SIDD-PSX-v$version"
+          $installerRoot = Join-Path $PWD "dist/installer-files"
+          New-Item -ItemType Directory -Force $portableRoot, $installerRoot | Out-Null
+
+          $docs = @("README.md", "CHANGELOG.md", "LICENSE-STARPSX", "THIRD_PARTY_NOTICES.md")
+          Copy-Item $docs -Destination $portableRoot
+          Copy-Item $docs -Destination $installerRoot
+          Copy-Item $docs -Destination $distRoot
+          Copy-Item target/release/sidd-psx.exe (Join-Path $portableRoot "SIDD-PSX.exe")
+          Copy-Item target/release/sidd-psx.exe (Join-Path $installerRoot "SIDD-PSX.exe")
+          Copy-Item installer/PORTABLE-README.txt (Join-Path $portableRoot "README-FIRST.txt")
+          Set-Content -Path (Join-Path $portableRoot "portable.flag") -Value "SIDD PSX portable mode" -NoNewline
+          New-Item -ItemType Directory -Force (Join-Path $portableRoot "PortableData") | Out-Null
+          Set-Content -Path (Join-Path $portableRoot "PortableData/README.txt") -Value "SIDD PSX stores settings, controller mappings, memory cards and logs here. Keep this folder with the portable app." -Encoding utf8
+
+          $portableZip = "dist/SIDD-PSX-Windows-x64.zip"
+          Compress-Archive -Path $portableRoot -DestinationPath $portableZip -CompressionLevel Optimal
+
+          Write-Host "Portable folder assembled at $portableRoot"
+          Write-Host "Portable ZIP: $portableZip"
+
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build Windows installer
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            $iscc = Join-Path $env:ProgramFiles "Inno Setup 6/ISCC.exe"
+          }
+          if (!(Test-Path $iscc)) {
+            throw "Inno Setup compiler was not found after installation."
+          }
+          & $iscc "/DAppVersion=$version" "installer/SIDD-PSX.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Smoke-test native, portable and installed Windows app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipExtractRoot = Join-Path $PWD "portable-zip-smoke-test"
+          $portableZip = Join-Path $PWD "dist/SIDD-PSX-Windows-x64.zip"
+          [IO.Compression.ZipFile]::ExtractToDirectory($portableZip, $zipExtractRoot)
+          $portableRoot = Join-Path $zipExtractRoot "SIDD-PSX-v$version"
+          if (!(Test-Path (Join-Path $portableRoot "portable.flag")) -or !(Test-Path (Join-Path $portableRoot "SIDD-PSX.exe"))) {
+            throw "The portable ZIP did not contain the expected self-contained SIDD PSX folder."
+          }
+
           $process = Start-Process -FilePath (Join-Path $PWD "dist/SIDD-PSX.exe") -PassThru
           Start-Sleep -Seconds 5
           $process.Refresh()
           if ($process.HasExited) {
             $logPath = Join-Path $env:LOCALAPPDATA "SIDD PSX/startup.log"
-            if (Test-Path $logPath) {
-              Write-Host "---- SIDD PSX startup.log ----"
-              Get-Content $logPath
-              Write-Host "---- end startup.log ----"
-            } else {
-              Write-Host "No startup.log was created at $logPath"
-            }
+            if (Test-Path $logPath) { Get-Content $logPath }
             throw "SIDD-PSX.exe exited during startup (exit code $($process.ExitCode))."
           }
           Stop-Process -Id $process.Id -Force
+
+          $portableExe = Join-Path $portableRoot "SIDD-PSX.exe"
+          $portableProcess = Start-Process -FilePath $portableExe -PassThru
+          Start-Sleep -Seconds 5
+          $portableProcess.Refresh()
+          if ($portableProcess.HasExited) {
+            $logPath = Join-Path $portableRoot "PortableData/startup.log"
+            if (Test-Path $logPath) { Get-Content $logPath }
+            throw "Portable SIDD-PSX.exe exited during startup (exit code $($portableProcess.ExitCode))."
+          }
+          if (!(Test-Path (Join-Path $portableRoot "PortableData/startup.log"))) {
+            throw "Portable mode did not create its diagnostic log in PortableData."
+          }
+          Stop-Process -Id $portableProcess.Id -Force
+
+          $installer = Join-Path $PWD "dist/SIDD-PSX-Setup-v$version.exe"
+          $installDir = Join-Path $PWD "installer-smoke-test"
+          $setupProcess = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") -Wait -PassThru
+          if ($setupProcess.ExitCode -ne 0 -or !(Test-Path (Join-Path $installDir "SIDD-PSX.exe"))) {
+            throw "The Windows installer did not install SIDD-PSX correctly (exit code $($setupProcess.ExitCode))."
+          }
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($uninstallProcess.ExitCode -ne 0) {
+            throw "The installer smoke-test uninstall failed (exit code $($uninstallProcess.ExitCode))."
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: SIDD-PSX-Windows-x64
           path: |
             dist/SIDD-PSX.exe
             dist/SIDD-PSX-Windows-x64.zip
-            dist/README.md
-            dist/CHANGELOG.md
-            dist/LICENSE-STARPSX
-            dist/THIRD_PARTY_NOTICES.md
+            dist/SIDD-PSX-Setup-v*.exe
+            dist/portable/**
+            dist/installer-files/**
           if-no-files-found: error
           retention-days: 14
+      - name: Verify version branch still points at this commit
+        id: release_guard
+        if: startsWith(github.ref, 'refs/heads/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/ref/heads/$env:GITHUB_REF_NAME"
+          $branch = Invoke-RestMethod -Uri $uri -Headers $headers
+          $isLatest = $branch.object.sha -eq $env:GITHUB_SHA
+          Write-Host "Branch head: $($branch.object.sha)"
+          Write-Host "This run:    $env:GITHUB_SHA"
+          "is_latest=$($isLatest.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Move version tag to the tested commit
+        if: startsWith(github.ref, 'refs/heads/v') && steps.release_guard.outputs.is_latest == 'true'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag --force $env:GITHUB_REF_NAME $env:GITHUB_SHA
+          git push --force origin "refs/tags/$env:GITHUB_REF_NAME"
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/v') && github.ref_type == 'branch')
+        if: startsWith(github.ref, 'refs/heads/v') && steps.release_guard.outputs.is_latest == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
@@ -89,6 +200,7 @@ jobs:
           files: |
             dist/SIDD-PSX.exe
             dist/SIDD-PSX-Windows-x64.zip
+            dist/SIDD-PSX-Setup-v*.exe
             dist/README.md
             dist/CHANGELOG.md
             dist/LICENSE-STARPSX
