@@ -130,47 +130,37 @@ impl Renderer {
             return;
         }
 
-        // The common GP0 VRAM-copy path does not preserve destination mask
-        // bits. Copy contiguous rows with memmove semantics instead of
-        // issuing two method calls and recomputing coordinates per pixel.
-        if !self.ctx.preserve_masked_pixels {
-            let source_x = src.x as usize;
-            let source_y = src.y as usize;
-            let destination_x = dst.x as usize;
-            let destination_y = dst.y as usize;
-            let force_mask = self.ctx.force_set_masked_bit;
-            if destination_y > source_y {
-                for row in (0..height).rev() {
-                    let source_start = (source_y + row) * VRAM_WIDTH + source_x;
-                    let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
-                    self.vram.copy_within(source_start..source_start + width, destination_start);
-                    if force_mask {
-                        for pixel in &mut self.vram[destination_start..destination_start + width] {
-                            *pixel |= 0x8000;
-                        }
-                    }
-                }
-            } else {
-                for row in 0..height {
-                    let source_start = (source_y + row) * VRAM_WIDTH + source_x;
-                    let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
-                    self.vram.copy_within(source_start..source_start + width, destination_start);
-                    if force_mask {
-                        for pixel in &mut self.vram[destination_start..destination_start + width] {
-                            *pixel |= 0x8000;
-                        }
+        let source_x = src.x as usize;
+        let source_y = src.y as usize;
+        let destination_x = dst.x as usize;
+        let destination_y = dst.y as usize;
+        let force_mask = self.ctx.force_set_masked_bit;
+        let overlaps = source_x < destination_x + width
+            && destination_x < source_x + width
+            && source_y < destination_y + height
+            && destination_y < source_y + height;
+
+        // Fast bulk row copies are only used when source and destination do
+        // not overlap. Overlapping copies retain the established forward pixel
+        // order, which can be observable to software using the PS1 GPU copy op.
+        if !self.ctx.preserve_masked_pixels && !overlaps {
+            for row in 0..height {
+                let source_start = (source_y + row) * VRAM_WIDTH + source_x;
+                let destination_start = (destination_y + row) * VRAM_WIDTH + destination_x;
+                self.vram.copy_within(source_start..source_start + width, destination_start);
+                if force_mask {
+                    for pixel in &mut self.vram[destination_start..destination_start + width] {
+                        *pixel |= 0x8000;
                     }
                 }
             }
             return;
         }
 
-        // Preserve-mask mode is destination-dependent and must keep the
-        // original pixel-order semantics.
         for y in 0..height {
             for x in 0..width {
-                let pixel = self.vram_read(src.x as usize + x, src.y as usize + y);
-                self.vram_write(dst.x as usize + x, dst.y as usize + y, pixel);
+                let pixel = self.vram_read(source_x + x, source_y + y);
+                self.vram_write(destination_x + x, destination_y + y, pixel);
             }
         }
     }
@@ -1036,7 +1026,7 @@ mod performance_path_tests {
     }
 
     #[test]
-    fn vram_copy_handles_vertical_overlap_and_force_mask() {
+    fn overlapping_vram_copy_preserves_existing_forward_copy_order() {
         let mut renderer = Renderer::default();
         for y in 0..3 {
             for x in 0..4 {
@@ -1045,12 +1035,12 @@ mod performance_path_tests {
         }
         renderer.ctx.force_set_masked_bit = true;
 
-        // Destination is below and overlaps the source. Rows must be copied
-        // bottom-up, as in memmove, or the second source row would be lost.
+        // The forward-order copy overwrites row one before it is used as the
+        // source for row two. Keep that established overlapping-copy behavior.
         renderer.vram_self_copy(Vec2::new(0, 0), Vec2::new(0, 1), Vec2::new(4, 2));
         for x in 0..4 {
             assert_eq!(renderer.vram_read(x, 1), 0x8000 | (x + 1) as u16);
-            assert_eq!(renderer.vram_read(x, 2), 0x8000 | (16 + x + 1) as u16);
+            assert_eq!(renderer.vram_read(x, 2), 0x8000 | (x + 1) as u16);
         }
     }
 
