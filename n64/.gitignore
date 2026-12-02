@@ -1,0 +1,8 @@
+/build/
+/out/
+/PortableData/
+/logs/
+*.dmp
+*.sav
+*.state
+*.pak

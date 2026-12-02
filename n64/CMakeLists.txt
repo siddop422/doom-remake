@@ -1,0 +1,86 @@
+cmake_minimum_required(VERSION 3.25)
+project(SIDD64 VERSION 0.1.0 LANGUAGES C CXX)
+
+if(NOT WIN32)
+  message(FATAL_ERROR "SIDD64's first native frontend target is Windows 10/11 x64.")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(SIDD64_ENABLE_MINIDUMPS "Write Windows minidumps after an unhandled crash" ON)
+
+include(FetchContent)
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+  SDL3
+  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+  GIT_TAG release-3.2.10
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(SDL3)
+
+FetchContent_Declare(
+  imgui
+  GIT_REPOSITORY https://github.com/ocornut/imgui.git
+  GIT_TAG v1.91.9
+  GIT_SHALLOW TRUE
+)
+FetchContent_GetProperties(imgui)
+if(NOT imgui_POPULATED)
+  FetchContent_Populate(imgui)
+endif()
+
+add_library(sidd64_imgui STATIC
+  \${imgui_SOURCE_DIR}/imgui.cpp
+  \${imgui_SOURCE_DIR}/imgui_draw.cpp
+  \${imgui_SOURCE_DIR}/imgui_tables.cpp
+  \${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  \${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+  \${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
+)
+target_include_directories(sidd64_imgui PUBLIC
+  \${imgui_SOURCE_DIR}
+  \${imgui_SOURCE_DIR}/backends
+)
+target_link_libraries(sidd64_imgui PUBLIC SDL3::SDL3)
+target_compile_definitions(sidd64_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
+
+add_executable(sidd64
+  src/main.cpp
+  src/app.cpp
+  src/rom_file.cpp
+  src/settings.cpp
+  src/logger.cpp
+  src/crash_handler_win.cpp
+)
+target_include_directories(sidd64 PRIVATE src)
+target_link_libraries(sidd64 PRIVATE SDL3::SDL3 sidd64_imgui comdlg32 dbghelp shell32)
+target_compile_definitions(sidd64 PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+  SIDD64_VERSION="\${PROJECT_VERSION}"
+  $<$<BOOL:\${SIDD64_ENABLE_MINIDUMPS}>:SIDD64_ENABLE_MINIDUMPS>
+)
+if(MSVC)
+  target_compile_options(sidd64 PRIVATE /W4 /permissive- /EHsc /O2 /Gy /Gw)
+  target_link_options(sidd64 PRIVATE /OPT:REF /OPT:ICF)
+  set_property(TARGET sidd64 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+  set_property(TARGET sidd64 PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+set_target_properties(sidd64 PROPERTIES
+  OUTPUT_NAME "SIDD64"
+  RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/out"
+)
+install(TARGETS sidd64 RUNTIME DESTINATION .)
+install(FILES README.md CORE_PLAN.md DESTINATION docs)
+install(FILES portable.flag DESTINATION . OPTIONAL)
+
+message(STATUS "SIDD64 frontend configured. N64 emulation core integration is a separate milestone.")

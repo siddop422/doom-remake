@@ -1,0 +1,140 @@
+#include "app.hpp"
+#include "crash_handler_win.hpp"
+#include "logger.hpp"
+#include "settings.hpp"
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <backends/imgui_impl_sdl3.h>
+#include <backends/imgui_impl_sdlrenderer3.h>
+#include <windows.h>
+
+namespace {
+void apply_style() {
+    ImGui::StyleColorsDark();
+    auto& style = ImGui::GetStyle();
+    style.WindowRounding = 10.0f;
+    style.ChildRounding = 8.0f;
+    style.FrameRounding = 6.0f;
+    style.PopupRounding = 7.0f;
+    style.ScrollbarRounding = 8.0f;
+    style.GrabRounding = 6.0f;
+    style.WindowBorderSize = 0.0f;
+    style.ChildBorderSize = 1.0f;
+    style.FrameBorderSize = 0.0f;
+    style.ItemSpacing = ImVec2(10.0f, 9.0f);
+    style.WindowPadding = ImVec2(18.0f, 16.0f);
+    style.FramePadding = ImVec2(10.0f, 7.0f);
+    auto* c = style.Colors;
+    c[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.065f, 0.085f, 1.0f);
+    c[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.088f, 0.115f, 1.0f);
+    c[ImGuiCol_PopupBg] = ImVec4(0.08f, 0.095f, 0.125f, 0.98f);
+    c[ImGuiCol_Border] = ImVec4(0.17f, 0.20f, 0.25f, 0.75f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.12f, 0.14f, 0.18f, 1.0f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.17f, 0.22f, 0.29f, 1.0f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.20f, 0.27f, 0.36f, 1.0f);
+    c[ImGuiCol_Button] = ImVec4(0.12f, 0.31f, 0.46f, 1.0f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.16f, 0.42f, 0.60f, 1.0f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.12f, 0.35f, 0.53f, 1.0f);
+    c[ImGuiCol_Header] = ImVec4(0.12f, 0.25f, 0.36f, 1.0f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.16f, 0.34f, 0.48f, 1.0f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.18f, 0.39f, 0.55f, 1.0f);
+    c[ImGuiCol_CheckMark] = ImVec4(0.35f, 0.80f, 0.98f, 1.0f);
+    c[ImGuiCol_SliderGrab] = ImVec4(0.25f, 0.66f, 0.88f, 1.0f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.35f, 0.80f, 0.98f, 1.0f);
+    c[ImGuiCol_Separator] = ImVec4(0.18f, 0.22f, 0.29f, 1.0f);
+    c[ImGuiCol_Text] = ImVec4(0.91f, 0.93f, 0.96f, 1.0f);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.55f, 0.63f, 1.0f);
+}
+SDL_Renderer* create_renderer(SDL_Window* window, const std::string& requested) {
+    if (requested != "auto") {
+        if (auto* renderer = SDL_CreateRenderer(window, requested.c_str())) return renderer;
+        sidd64::logger().warning("Requested SDL renderer unavailable; falling back to automatic. " +
+                                 std::string(SDL_GetError()));
+    }
+    return SDL_CreateRenderer(window, nullptr);
+}
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    using namespace sidd64;
+    const auto data_dir = data_directory();
+    std::error_code ec;
+    std::filesystem::create_directories(data_dir / "logs", ec);
+    logger().open(data_dir / "logs" / "sidd64.log");
+    install_crash_handler(data_dir / "crash-reports");
+    logger().info("Starting SIDD64 0.1.0 frontend.");
+    logger().info(std::filesystem::exists(executable_directory() / "portable.flag")
+        ? "Portable mode enabled." : "Per-user data mode enabled.");
+
+    Settings settings;
+    const auto settings_path = data_dir / "settings.ini";
+    settings.load(settings_path);
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        logger().error(std::string("SDL initialization failed: ") + SDL_GetError());
+        MessageBoxA(nullptr, SDL_GetError(), "SIDD64 startup error", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+    SDL_SetAppMetadata("SIDD64", "0.1.0", "com.sidd.sidd64");
+    SDL_Window* window = SDL_CreateWindow(
+        "SIDD64 — Nintendo 64 Emulator", 1280, 800,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window) {
+        logger().error(std::string("Window creation failed: ") + SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetWindowMinimumSize(window, 900, 600);
+    SDL_Renderer* renderer = create_renderer(window, settings.output_renderer);
+    if (!renderer) {
+        logger().error(std::string("Renderer creation failed: ") + SDL_GetError());
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(renderer, settings.vsync ? 1 : 0);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    apply_style();
+    if (!ImGui_ImplSDL3_InitForSDLRenderer(window, renderer) ||
+        !ImGui_ImplSDLRenderer3_Init(renderer)) {
+        logger().error("Dear ImGui SDL3 backend initialization failed.");
+        ImGui::DestroyContext();
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+
+    App app(window, renderer, settings, settings_path);
+    bool running = true;
+    while (running) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            ImGui_ImplSDL3_ProcessEvent(&event);
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                running = false;
+        }
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        app.draw();
+        ImGui::Render();
+        SDL_SetRenderDrawColor(renderer, 14, 17, 23, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        SDL_RenderPresent(renderer);
+    }
+
+    settings.save(settings_path);
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    logger().info("SIDD64 exited normally.");
+    return 0;
+}

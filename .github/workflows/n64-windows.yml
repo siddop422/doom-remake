@@ -1,0 +1,49 @@
+name: SIDD64 Windows build
+on:
+  workflow_dispatch:
+  push:
+    branches: [n64-emulator]
+    paths:
+      - "n64/**"
+      - ".github/workflows/n64-windows.yml"
+  pull_request:
+    branches: [n64-emulator]
+    paths:
+      - "n64/**"
+      - ".github/workflows/n64-windows.yml"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S n64 -B n64/build -A x64 -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build n64/build --config Release --parallel
+      - name: Prepare portable folder and enforce size
+        shell: pwsh
+        run: |
+          $out = "n64/build/package/SIDD64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = Get-ChildItem "n64/build/out" -Filter "SIDD64.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "SIDD64.exe was not produced." }
+          Copy-Item $exe.FullName "$out/SIDD64.exe"
+          Copy-Item "n64/portable.flag" $out
+          Copy-Item "n64/README.md" "$out/README.txt"
+          $bytes = (Get-ChildItem $out -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $mib = [math]::Round($bytes / 1MB, 2)
+          "Portable package size: $mib MiB" | Tee-Object -FilePath "n64/build/size-report.txt"
+          if ($bytes -gt 20MB) { throw "Portable package exceeds 20 MiB ($mib MiB)." }
+      - name: Archive portable package
+        shell: pwsh
+        run: Compress-Archive -Path "n64/build/package/SIDD64/*" -DestinationPath "n64/build/SIDD64-portable-win-x64.zip" -Force
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIDD64-windows-x64
+          path: |
+            n64/build/package/SIDD64/**
+            n64/build/SIDD64-portable-win-x64.zip
+            n64/build/size-report.txt
