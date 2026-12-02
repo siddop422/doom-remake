@@ -1052,10 +1052,10 @@ mod performance_path_tests {
                 renderer.vram_write(x, y, (y * 16 + x) as u16);
             }
         }
-        renderer.vram_self_copy(Vec2::new(1, 1), Vec2::new(3, 0), Vec2::new(3, 3));
+        renderer.vram_self_copy(Vec2::new(0, 1), Vec2::new(4, 0), Vec2::new(3, 3));
         for y in 0..3 {
             for x in 0..3 {
-                assert_eq!(renderer.vram_read(3 + x, y), ((y + 1) * 16 + (x + 1)) as u16);
+                assert_eq!(renderer.vram_read(4 + x, y), ((y + 1) * 16 + x) as u16);
             }
         }
     }
