@@ -49,7 +49,7 @@ void App::save_settings() {
 void App::open_rom_dialog() {
     wchar_t file_name[32768]{};
     const wchar_t filter[] =
-        L"Nintendo 64 images (*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1;*.rom)\0*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1;*.rom\0"
+        L"Nintendo 64 images (*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1)\0*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1\0"
         L"All files (*.*)\0*.*\0\0";
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
