@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <commdlg.h>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <windows.h>
 #include <shellapi.h>
