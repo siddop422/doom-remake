@@ -2,7 +2,7 @@
 
 ## Current core integration
 
-The Windows x64 frontend now hosts **Mupen64Plus-Next** through the Libretro API. Its Windows x64 core DLL is bundled in the portable release under `cores/mupen64plus_next_libretro.dll`. The runtime does not need internet access.
+The Windows x64 frontend now hosts **Mupen64Plus-Next** through the Libretro API. Its Windows x64 core DLL is embedded inside `SIDD64.exe` as a Windows RCDATA resource, and extracted to a local cache on first launch. The runtime does not need internet access or a separate core folder.
 
 The integration currently connects:
 - N64 cartridge loading through a Libretro `retro_game_info` memory buffer.
@@ -60,4 +60,4 @@ SIDD64 (C++20 / Dear ImGui / SDL3)
 
 ## Package policy
 
-The portable release includes the app executable, the N64 core DLL, required notices, `portable.flag` and readme. Game images, 64DD IPL, saves, logs, crash dumps, shader caches and user texture packs are external data. CI records the extracted size and enforces the current 20 MiB package ceiling; this cap must never be met by deleting emulation code or silently reducing accuracy.
+The portable release includes the single self-contained executable (with the N64 core embedded), required notices, `portable.flag` and readme. Game images, 64DD IPL, saves, logs, crash dumps, shader caches and user texture packs are external data. CI records the extracted size and enforces the current 20 MiB package ceiling; this cap must never be met by deleting emulation code or silently reducing accuracy.
