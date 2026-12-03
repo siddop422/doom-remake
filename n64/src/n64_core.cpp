@@ -32,7 +32,7 @@ std::string option_default(const char* definition) {
 bool extract_embedded_core(const std::filesystem::path& destination, std::string& error) {
 #ifdef SIDD64_HAS_EMBEDDED_CORE
     const HMODULE executable = GetModuleHandleW(nullptr);
-    const HRSRC resource = executable ? FindResourceW(executable, MAKEINTRESOURCEW(101), RT_RCDATA) : nullptr;
+    const HRSRC resource = executable ? FindResourceW(executable, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10)) : nullptr;
     if (!resource) {
         error = "The embedded N64 core resource is missing from this executable.";
         return false;
