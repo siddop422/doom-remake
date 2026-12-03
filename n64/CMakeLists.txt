@@ -51,7 +51,7 @@ add_library(sidd64_imgui STATIC
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
 )
 target_include_directories(sidd64_imgui PUBLIC
   ${imgui_SOURCE_DIR}
@@ -67,9 +67,10 @@ add_executable(sidd64 WIN32
   src/settings.cpp
   src/logger.cpp
   src/crash_handler_win.cpp
+  src/n64_core.cpp
 )
-target_include_directories(sidd64 PRIVATE src)
-target_link_libraries(sidd64 PRIVATE SDL3::SDL3 sidd64_imgui comdlg32 dbghelp shell32)
+target_include_directories(sidd64 PRIVATE src third_party/libretro)
+target_link_libraries(sidd64 PRIVATE SDL3::SDL3 sidd64_imgui comdlg32 dbghelp shell32 opengl32)
 target_compile_definitions(sidd64 PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
   SIDD64_VERSION="${PROJECT_VERSION}"
@@ -89,7 +90,7 @@ install(TARGETS sidd64 RUNTIME DESTINATION .)
 install(FILES README.md CORE_PLAN.md DESTINATION docs)
 install(FILES portable.flag DESTINATION . OPTIONAL)
 
-message(STATUS "SIDD64 frontend configured. N64 emulation core integration is a separate milestone.")
+message(STATUS "SIDD64 configured with the bundled Mupen64Plus-Next Libretro host.")
 
 if(BUILD_TESTING)
   add_executable(sidd64_rom_tests
