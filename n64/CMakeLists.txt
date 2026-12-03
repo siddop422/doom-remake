@@ -14,6 +14,15 @@ if(MSVC)
 endif()
 
 option(SIDD64_ENABLE_MINIDUMPS "Write Windows minidumps after an unhandled crash" ON)
+set(SIDD64_CORE_PATH "" CACHE FILEPATH "Windows x64 Mupen64Plus-Next Libretro DLL to embed in SIDD64.exe")
+if(SIDD64_CORE_PATH)
+  if(NOT EXISTS "${SIDD64_CORE_PATH}")
+    message(FATAL_ERROR "SIDD64_CORE_PATH does not exist: ${SIDD64_CORE_PATH}")
+  endif()
+  enable_language(RC)
+  file(TO_CMAKE_PATH "${SIDD64_CORE_PATH}" SIDD64_CORE_RESOURCE_PATH)
+  configure_file(src/sidd64_core.rc.in "${CMAKE_BINARY_DIR}/sidd64_core.rc" @ONLY)
+endif()
 
 include(FetchContent)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -71,6 +80,10 @@ add_executable(sidd64 WIN32
 )
 target_include_directories(sidd64 PRIVATE src third_party/libretro)
 target_link_libraries(sidd64 PRIVATE SDL3::SDL3 sidd64_imgui comdlg32 dbghelp shell32 opengl32)
+if(SIDD64_CORE_PATH)
+  target_sources(sidd64 PRIVATE "${CMAKE_BINARY_DIR}/sidd64_core.rc")
+  target_compile_definitions(sidd64 PRIVATE SIDD64_HAS_EMBEDDED_CORE)
+endif()
 target_compile_definitions(sidd64 PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
   SIDD64_VERSION="${PROJECT_VERSION}"
@@ -108,8 +121,11 @@ if(BUILD_TESTING)
   target_include_directories(sidd64_core_smoke PRIVATE src third_party/libretro)
   target_link_libraries(sidd64_core_smoke PRIVATE SDL3::SDL3 opengl32)
   target_compile_definitions(sidd64_core_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  if(SIDD64_CORE_PATH)
+    target_sources(sidd64_core_smoke PRIVATE "${CMAKE_BINARY_DIR}/sidd64_core.rc")
+    target_compile_definitions(sidd64_core_smoke PRIVATE SIDD64_HAS_EMBEDDED_CORE)
+  endif()
   add_test(NAME sidd64_core_loader_smoke
-    COMMAND sidd64_core_smoke
-      "${CMAKE_BINARY_DIR}/package/SIDD64/cores/mupen64plus_next_libretro.dll"
+    COMMAND sidd64_core_smoke "${CMAKE_BINARY_DIR}/core-smoke-data"
   )
 endif()
