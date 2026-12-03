@@ -10,8 +10,8 @@
 - SDL3 audio output.
 - Keyboard controller mapping for Player 1.
 - Portable mode, local settings, local save folder, rotating logs and Windows crash minidumps.
-- ROM byte-order normalization for .z64 (big endian), .v64 (byte-swapped) and .n64 (word-swapped).
-- Core-compatible cartridge extensions: .z64, .v64, .n64, .bin and .u1. The file contents must be a valid supported N64 cartridge image.
+- ROM byte-order normalization for .z64 (big endian), .v64 (byte-swapped) and .n64 (word-swapped), plus header-validated .r64/.rom aliases.
+- Standard cartridge extensions: .z64, .v64, .n64, .bin and .u1. The loader also accepts .r64 and .rom (and other non-archive names) when the file contains a valid N64 cartridge header.
 - 64DD .ndd disk data is recognized and passed to the core. A compatible 64DD IPL firmware and the correct game/disk pairing may be required.
 
 ## Offline use
