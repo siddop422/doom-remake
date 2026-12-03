@@ -105,7 +105,7 @@ jobs:
           $setupBytes = (Get-Item "n64/build/SIDD64-Setup-v0.3.0.exe").Length
           "Windows Setup: $([math]::Round($setupBytes / 1MB, 2)) MiB" | Add-Content "n64/build/size-report.txt"
 
-      - name: Smoke-test portable ZIP
+      - name: Smoke-test portable package and embedded core
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -116,19 +116,18 @@ jobs:
           if (!(Test-Path $portableExe) -or !(Test-Path (Join-Path $root "portable.flag"))) {
             throw "Portable ZIP is missing the executable or portable marker."
           }
-          $process = Start-Process -FilePath $portableExe -PassThru
-          Start-Sleep -Seconds 5
-          $process.Refresh()
-          if ($process.HasExited) {
+          $process = Start-Process -FilePath $portableExe -ArgumentList @("--self-test") -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
             $logPath = Join-Path $root "PortableData/logs/sidd64.log"
-            if (Test-Path $logPath) { Write-Host "Portable startup log:"; Get-Content $logPath }
-            $dumpDir = Join-Path $root "PortableData/crash-reports"
-            if (Test-Path $dumpDir) { Get-ChildItem $dumpDir -File | ForEach-Object { Write-Host "Crash dump: $($_.FullName)" } }
-            throw "Portable SIDD64 exited during startup (exit code $($process.ExitCode))."
+            if (Test-Path $logPath) { Write-Host "Portable core self-test log:"; Get-Content $logPath }
+            throw "Portable embedded-core self-test failed (exit code $($process.ExitCode))."
           }
-          Stop-Process -Id $process.Id -Force
+          $logPath = Join-Path $root "PortableData/logs/sidd64.log"
+          if (!(Test-Path $logPath) -or !(Select-String -Path $logPath -Pattern "Embedded core self-test passed" -Quiet)) {
+            throw "Portable self-test did not write its core-success diagnostic."
+          }
 
-      - name: Smoke-test installer, launch and uninstall
+      - name: Smoke-test installer, embedded core and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -138,17 +137,16 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "SIDD64 installer returned $($install.ExitCode)." }
           $installedExe = Join-Path $installDir "SIDD64.exe"
           if (!(Test-Path $installedExe)) { throw "Installer did not install SIDD64.exe." }
-          $app = Start-Process -FilePath $installedExe -PassThru
-          Start-Sleep -Seconds 5
-          $app.Refresh()
-          if ($app.HasExited) {
+          $app = Start-Process -FilePath $installedExe -ArgumentList @("--self-test") -Wait -PassThru
+          if ($app.ExitCode -ne 0) {
             $logPath = Join-Path $env:LOCALAPPDATA "SIDD64/logs/sidd64.log"
-            if (Test-Path $logPath) { Write-Host "Installed startup log:"; Get-Content $logPath }
-            $dumpDir = Join-Path $env:LOCALAPPDATA "SIDD64/crash-reports"
-            if (Test-Path $dumpDir) { Get-ChildItem $dumpDir -File | ForEach-Object { Write-Host "Crash dump: $($_.FullName)" } }
-            throw "Installed SIDD64 exited during startup (exit code $($app.ExitCode))."
+            if (Test-Path $logPath) { Write-Host "Installed core self-test log:"; Get-Content $logPath }
+            throw "Installed embedded-core self-test failed (exit code $($app.ExitCode))."
           }
-          Stop-Process -Id $app.Id -Force
+          $logPath = Join-Path $env:LOCALAPPDATA "SIDD64/logs/sidd64.log"
+          if (!(Test-Path $logPath) -or !(Select-String -Path $logPath -Pattern "Embedded core self-test passed" -Quiet)) {
+            throw "Installed self-test did not write its core-success diagnostic."
+          }
           $uninstaller = Join-Path $installDir "unins000.exe"
           $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
           if ($remove.ExitCode -ne 0) { throw "SIDD64 uninstall returned $($remove.ExitCode)." }

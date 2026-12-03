@@ -10,6 +10,7 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <windows.h>
 #include <filesystem>
+#include <string_view>
 
 namespace {
 void apply_style() {
@@ -58,7 +59,7 @@ bool init_opengl() {
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
     using namespace sidd64;
     const auto data_dir = data_directory();
     std::error_code ec;
@@ -68,6 +69,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     logger().info("Starting SIDD64 0.3.0 with integrated N64 core.");
     logger().info(std::filesystem::exists(executable_directory() / "portable.flag")
         ? "Portable mode enabled." : "Per-user data mode enabled.");
+
+    const std::wstring_view arguments = command_line ? std::wstring_view(command_line) : std::wstring_view{};
+    if (arguments.find(L"--self-test") != std::wstring_view::npos) {
+        // CI and troubleshooting mode: verify the embedded core can be extracted
+        // and initialized without depending on a desktop OpenGL driver or audio device.
+        if (!SDL_Init(0)) {
+            logger().error(std::string("SDL base initialization failed in self-test: ") + SDL_GetError());
+            return 1;
+        }
+        int result = 0;
+        {
+            N64Core core;
+            std::string core_error;
+            auto core_path = executable_directory() / "cores" / "mupen64plus_next_libretro.dll";
+            if (!std::filesystem::exists(core_path))
+                core_path = data_dir / "cores" / "mupen64plus_next_libretro.dll";
+            if (!core.load(core_path, data_dir / "system", data_dir / "saves", core_error)) {
+                logger().error("Embedded core self-test failed: " + core_error);
+                result = 2;
+            } else {
+                logger().info("Embedded core self-test passed: " + core.version());
+            }
+        }
+        SDL_Quit();
+        return result;
+    }
 
     Settings settings;
     const auto settings_path = data_dir / "settings.ini";

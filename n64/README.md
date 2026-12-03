@@ -113,4 +113,6 @@ ctest --test-dir n64/build -C Release --output-on-failure
 
 The official Libretro Windows x64 core is embedded into the executable during the release workflow. The core's GPL-2.0 license and the Libretro API notice are included in the release package. The corresponding source is present in the repository's third-party notices and links.
 
+For build/diagnostics on a machine without a graphics display, `SIDD64.exe --self-test` verifies that the embedded core can be extracted and initialized. This mode does not launch the ImGui window or boot a game.
+
 SIDD64 is an independent project and is not affiliated with or endorsed by Nintendo.
