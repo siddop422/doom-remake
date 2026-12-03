@@ -7,7 +7,7 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: sidd64_core_smoke <path-to-libretro-core-dll>\n";
+        std::cerr << "Usage: sidd64_core_smoke <temporary-test-data-folder>\n";
         return 2;
     }
     if (!SDL_Init(0)) {
