@@ -66,10 +66,19 @@ RomLoadResult load_n64_image(const std::filesystem::path& path) {
 
     const auto ext = upper_ascii(path.extension().string());
     if (ext == ".NDD") {
+        auto disk = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(size));
+        std::ifstream disk_file(path, std::ios::binary);
+        if (!disk_file) { result.error = "Could not open the 64DD disk image."; return result; }
+        disk_file.read(reinterpret_cast<char*>(disk->data()), static_cast<std::streamsize>(disk->size()));
+        if (!disk_file || static_cast<std::size_t>(disk_file.gcount()) != disk->size()) {
+            result.error = "The 64DD disk image could not be read completely.";
+            return result;
+        }
         result.info.is_64dd_disk = true;
-        result.info.byte_order = "64DD disk image";
+        result.info.byte_order = "64DD disk image (.ndd)";
         result.info.title = path.stem().string();
-        result.info.region = "Disk image; compatible IPL and cartridge may be required";
+        result.info.region = "Nintendo 64DD; user-supplied IPL may be required";
+        result.normalized_bytes = std::move(disk);
         result.ok = true;
         return result;
     }
