@@ -1,0 +1,387 @@
+#include "n64_core.hpp"
+#include "logger.hpp"
+#include <SDL3/SDL_opengl.h>
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <filesystem>
+#include <sstream>
+
+namespace sidd64 {
+N64Core* N64Core::active_ = nullptr;
+
+namespace {
+std::string to_utf8(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+std::string option_default(const char* definition) {
+    if (!definition) return {};
+    const std::string text(definition);
+    const auto semicolon = text.find(';');
+    if (semicolon == std::string::npos) return {};
+    auto values = text.substr(semicolon + 1);
+    const auto first = values.find_first_not_of(" \t");
+    if (first == std::string::npos) return {};
+    values.erase(0, first);
+    const auto end = values.find('|');
+    if (end != std::string::npos) values.resize(end);
+    return values;
+}
+} // namespace
+
+N64Core::~N64Core() {
+    stop_game();
+    if (initialized_ && retro_deinit_) retro_deinit_();
+    initialized_ = false;
+    if (module_) FreeLibrary(module_);
+    module_ = nullptr;
+    if (active_ == this) active_ = nullptr;
+}
+
+bool N64Core::load(const std::filesystem::path& core_dll,
+                   const std::filesystem::path& system_directory,
+                   const std::filesystem::path& save_directory,
+                   std::string& error) {
+    if (available()) return true;
+    std::error_code ec;
+    std::filesystem::create_directories(system_directory / "Mupen64plus", ec);
+    ec.clear();
+    std::filesystem::create_directories(save_directory, ec);
+    if (ec) {
+        error = "Could not create local core data folders: " + ec.message();
+        return false;
+    }
+    if (!std::filesystem::exists(core_dll)) {
+        error = "The bundled N64 core is missing. Keep the 'cores' folder beside SIDD64.exe.";
+        return false;
+    }
+
+    module_ = LoadLibraryExW(core_dll.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!module_) {
+        error = "Could not load the bundled Mupen64Plus-Next core (Windows error " +
+                std::to_string(GetLastError()) + ").";
+        return false;
+    }
+    core_path_utf8_ = to_utf8(core_dll);
+    system_directory_utf8_ = to_utf8(system_directory);
+    save_directory_utf8_ = to_utf8(save_directory);
+    active_ = this;
+
+    if (!resolve_api(error)) {
+        FreeLibrary(module_);
+        module_ = nullptr;
+        active_ = nullptr;
+        return false;
+    }
+
+    if (retro_api_version_() != RETRO_API_VERSION) {
+        error = "The bundled N64 core uses an incompatible Libretro API version.";
+        FreeLibrary(module_);
+        module_ = nullptr;
+        active_ = nullptr;
+        return false;
+    }
+
+    retro_set_environment_(&N64Core::environment);
+    retro_set_video_refresh_(&N64Core::video_refresh);
+    retro_set_audio_sample_(&N64Core::audio_sample);
+    retro_set_audio_sample_batch_(&N64Core::audio_sample_batch);
+    retro_set_input_poll_(&N64Core::input_poll);
+    retro_set_input_state_(&N64Core::input_state);
+    retro_init_();
+    initialized_ = true;
+
+    retro_system_info info{};
+    retro_get_system_info_(&info);
+    version_ = std::string(info.library_name ? info.library_name : "N64 core") +
+               " " + (info.library_version ? info.library_version : "");
+    logger().info("Loaded emulation core: " + version_);
+    error.clear();
+    return true;
+}
+
+bool N64Core::resolve_api(std::string& error) {
+#define SIDD64_RESOLVE(name) name##_ = reinterpret_cast<decltype(name##_)>(GetProcAddress(module_, #name)); if (!name##_) { error = "Core DLL is missing export " #name "."; return false; }
+    SIDD64_RESOLVE(retro_api_version)
+    SIDD64_RESOLVE(retro_set_environment)
+    SIDD64_RESOLVE(retro_set_video_refresh)
+    SIDD64_RESOLVE(retro_set_audio_sample)
+    SIDD64_RESOLVE(retro_set_audio_sample_batch)
+    SIDD64_RESOLVE(retro_set_input_poll)
+    SIDD64_RESOLVE(retro_set_input_state)
+    SIDD64_RESOLVE(retro_init)
+    SIDD64_RESOLVE(retro_deinit)
+    SIDD64_RESOLVE(retro_get_system_info)
+    SIDD64_RESOLVE(retro_get_system_av_info)
+    SIDD64_RESOLVE(retro_load_game)
+    SIDD64_RESOLVE(retro_unload_game)
+    SIDD64_RESOLVE(retro_run)
+    SIDD64_RESOLVE(retro_reset)
+    SIDD64_RESOLVE(retro_set_controller_port_device)
+#undef SIDD64_RESOLVE
+    return true;
+}
+
+bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
+    if (!available()) {
+        error = "The N64 core is not ready. Check the bundled core module.";
+        return false;
+    }
+    if (!image.ok || !image.normalized_bytes || image.normalized_bytes->empty()) {
+        error = "The selected image could not be passed to the N64 core.";
+        return false;
+    }
+    stop_game();
+
+    game_bytes_ = image.normalized_bytes;
+    game_path_utf8_ = to_utf8(image.info.path);
+    game_title_ = image.info.title.empty() ? image.info.path.filename().string() : image.info.title;
+    retro_game_info game{};
+    game.path = game_path_utf8_.c_str();
+    game.data = game_bytes_->data();
+    game.size = game_bytes_->size();
+    game.meta = nullptr;
+
+    hw_render_ = {};
+    hw_context_ready_ = false;
+    software_video_warning_ = false;
+    pixel_format_ok_ = true;
+    if (!retro_load_game_(&game)) {
+        game_bytes_.reset();
+        error = "Mupen64Plus-Next rejected this image. For 64DD, check that the matching IPL.n64 firmware is present in PortableData/system/Mupen64plus.";
+        logger().error(error);
+        return false;
+    }
+
+    retro_get_system_av_info_(&av_info_);
+    if (!pixel_format_ok_) {
+        retro_unload_game_();
+        game_bytes_.reset();
+        error = "The N64 core requested a pixel format this build does not support.";
+        return false;
+    }
+    if (hw_render_.context_reset) {
+        hw_render_.context_reset();
+        hw_context_ready_ = true;
+    }
+    for (unsigned port = 0; port < 4; ++port)
+        retro_set_controller_port_device_(port, RETRO_DEVICE_JOYPAD);
+
+    close_audio();
+    SDL_AudioSpec audio_spec{};
+    audio_spec.format = SDL_AUDIO_S16;
+    audio_spec.channels = 2;
+    audio_spec.freq = static_cast<int>(av_info_.timing.sample_rate > 0.0
+        ? av_info_.timing.sample_rate : 44100.0);
+    audio_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                               &audio_spec, nullptr, nullptr);
+    if (audio_stream_) SDL_ResumeAudioStreamDevice(audio_stream_);
+    else logger().warning(std::string("Audio device unavailable: ") + SDL_GetError());
+
+    game_loaded_ = true;
+    logger().info("Started N64 image: " + game_title_ + " (" + game_path_utf8_ + ")");
+    if (!hw_context_ready_) {
+        error = "The core loaded the content but did not request an OpenGL hardware context; this build cannot present its frames.";
+        stop_game();
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+void N64Core::stop_game() {
+    if (game_loaded_ && retro_unload_game_) retro_unload_game_();
+    game_loaded_ = false;
+    if (hw_context_ready_ && hw_render_.context_destroy) hw_render_.context_destroy();
+    hw_context_ready_ = false;
+    close_audio();
+    game_bytes_.reset();
+    game_path_utf8_.clear();
+    game_title_.clear();
+}
+void N64Core::close_audio() {
+    if (audio_stream_) {
+        SDL_DestroyAudioStream(audio_stream_);
+        audio_stream_ = nullptr;
+    }
+}
+void N64Core::run_frame() {
+    if (game_loaded_ && retro_run_) retro_run_();
+}
+bool N64Core::key_down(SDL_Scancode key) const {
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    return keys && keys[key];
+}
+int16_t N64Core::keyboard_axis(SDL_Scancode negative, SDL_Scancode positive) const {
+    const bool minus = key_down(negative);
+    const bool plus = key_down(positive);
+    if (minus == plus) return 0;
+    return minus ? static_cast<int16_t>(-32767) : static_cast<int16_t>(32767);
+}
+
+bool RETRO_CALLCONV N64Core::environment(unsigned command, void* data) {
+    auto* self = active_;
+    if (!self) return false;
+    switch (command) {
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+            if (!data) return false;
+            *static_cast<const char**>(data) = self->system_directory_utf8_.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+            if (!data) return false;
+            *static_cast<const char**>(data) = self->save_directory_utf8_.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY:
+            if (!data) return false;
+            *static_cast<const char**>(data) = self->system_directory_utf8_.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_GET_LIBRETRO_PATH:
+            if (!data) return false;
+            *static_cast<const char**>(data) = self->core_path_utf8_.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+            if (!data) return false;
+            *static_cast<bool*>(data) = true;
+            return true;
+        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+            if (!data) return false;
+            *static_cast<bool*>(data) = true;
+            return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            if (!data) return false;
+            *static_cast<bool*>(data) = false;
+            return true;
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            if (!data) return false;
+            *static_cast<unsigned*>(data) = 1;
+            return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            if (!data) return false;
+            auto* variable = static_cast<retro_variable*>(data);
+            const auto found = variable->key ? self->core_options_.find(variable->key) : self->core_options_.end();
+            variable->value = found == self->core_options_.end() ? nullptr : found->second.c_str();
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_VARIABLES: {
+            if (!data) return false;
+            const auto* variables = static_cast<const retro_variable*>(data);
+            for (std::size_t i = 0; variables[i].key && variables[i].value && i < 512; ++i)
+                self->core_options_[variables[i].key] = option_default(variables[i].value);
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+            if (!data) return false;
+            self->pixel_format_ok_ =
+                *static_cast<const retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
+            return self->pixel_format_ok_;
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            if (!data) return false;
+            auto* hw = static_cast<retro_hw_render_callback*>(data);
+            if (hw->context_type != RETRO_HW_CONTEXT_OPENGL_CORE &&
+                hw->context_type != RETRO_HW_CONTEXT_OPENGL)
+                return false;
+            hw->get_current_framebuffer = &N64Core::current_framebuffer;
+            hw->get_proc_address = &N64Core::get_proc_address;
+            hw->depth = true;
+            hw->stencil = true;
+            hw->bottom_left_origin = true;
+            hw->version_major = 3;
+            hw->version_minor = 3;
+            hw->cache_context = true;
+            self->hw_render_ = *hw;
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+            if (!data) return false;
+            static_cast<retro_log_callback*>(data)->log = &N64Core::log_printf;
+            return true;
+        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+        case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
+        case RETRO_ENVIRONMENT_SET_MESSAGE:
+        case RETRO_ENVIRONMENT_SET_GEOMETRY:
+        case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+            return true;
+        case RETRO_ENVIRONMENT_SHUTDOWN:
+            self->stop_game();
+            return true;
+        default:
+            return false;
+    }
+}
+
+void RETRO_CALLCONV N64Core::video_refresh(const void* data, unsigned, unsigned, size_t) {
+    if (data && data != RETRO_HW_FRAME_BUFFER_VALID && active_ && !active_->software_video_warning_) {
+        active_->software_video_warning_ = true;
+        logger().warning("The selected N64 core renderer returned a software frame; this build is configured for the OpenGL hardware renderer.");
+    }
+}
+void RETRO_CALLCONV N64Core::audio_sample(int16_t left, int16_t right) {
+    const int16_t samples[2] = {left, right};
+    if (active_ && active_->audio_stream_)
+        SDL_PutAudioStreamData(active_->audio_stream_, samples, static_cast<int>(sizeof(samples)));
+}
+size_t RETRO_CALLCONV N64Core::audio_sample_batch(const int16_t* data, size_t frames) {
+    if (active_ && active_->audio_stream_ && data && frames)
+        SDL_PutAudioStreamData(active_->audio_stream_, data,
+            static_cast<int>(std::min<std::size_t>(frames, 32768) * 2 * sizeof(int16_t)));
+    return frames;
+}
+void RETRO_CALLCONV N64Core::input_poll() {}
+int16_t RETRO_CALLCONV N64Core::input_state(unsigned port, unsigned device,
+                                             unsigned index, unsigned id) {
+    auto* self = active_;
+    if (!self || port >= 4) return 0;
+    if (device == RETRO_DEVICE_JOYPAD) {
+        switch (id) {
+            case RETRO_DEVICE_ID_JOYPAD_B: return self->key_down(SDL_SCANCODE_Z);
+            case RETRO_DEVICE_ID_JOYPAD_Y: return self->key_down(SDL_SCANCODE_X);
+            case RETRO_DEVICE_ID_JOYPAD_SELECT: return self->key_down(SDL_SCANCODE_RSHIFT);
+            case RETRO_DEVICE_ID_JOYPAD_START: return self->key_down(SDL_SCANCODE_RETURN);
+            case RETRO_DEVICE_ID_JOYPAD_UP: return self->key_down(SDL_SCANCODE_UP);
+            case RETRO_DEVICE_ID_JOYPAD_DOWN: return self->key_down(SDL_SCANCODE_DOWN);
+            case RETRO_DEVICE_ID_JOYPAD_LEFT: return self->key_down(SDL_SCANCODE_LEFT);
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT: return self->key_down(SDL_SCANCODE_RIGHT);
+            case RETRO_DEVICE_ID_JOYPAD_A: return self->key_down(SDL_SCANCODE_C);
+            case RETRO_DEVICE_ID_JOYPAD_X: return self->key_down(SDL_SCANCODE_V);
+            case RETRO_DEVICE_ID_JOYPAD_L: return self->key_down(SDL_SCANCODE_Q);
+            case RETRO_DEVICE_ID_JOYPAD_R: return self->key_down(SDL_SCANCODE_E);
+            case RETRO_DEVICE_ID_JOYPAD_L2: return self->key_down(SDL_SCANCODE_1);
+            case RETRO_DEVICE_ID_JOYPAD_R2: return self->key_down(SDL_SCANCODE_3);
+            default: return 0;
+        }
+    }
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+            if (id == RETRO_DEVICE_ID_ANALOG_X)
+                return self->keyboard_axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
+            if (id == RETRO_DEVICE_ID_ANALOG_Y)
+                return self->keyboard_axis(SDL_SCANCODE_W, SDL_SCANCODE_S);
+        }
+        if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+            if (id == RETRO_DEVICE_ID_ANALOG_X)
+                return self->keyboard_axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
+            if (id == RETRO_DEVICE_ID_ANALOG_Y)
+                return self->keyboard_axis(SDL_SCANCODE_I, SDL_SCANCODE_K);
+        }
+    }
+    return 0;
+}
+intptr_t RETRO_CALLCONV N64Core::current_framebuffer() { return 0; }
+retro_proc_address_t RETRO_CALLCONV N64Core::get_proc_address(const char* name) {
+    return reinterpret_cast<retro_proc_address_t>(SDL_GL_GetProcAddress(name));
+}
+void RETRO_CALLCONV N64Core::log_printf(enum retro_log_level level, const char* format, ...) {
+    if (!format) return;
+    char buffer[2048]{};
+    va_list args;
+    va_start(args, format);
+    vsnprintf_s(buffer, sizeof(buffer), _TRUNCATE, format, args);
+    va_end(args);
+    if (level >= RETRO_LOG_ERROR) logger().error(buffer);
+    else if (level >= RETRO_LOG_WARN) logger().warning(buffer);
+    else logger().info(buffer);
+}
+} // namespace sidd64
