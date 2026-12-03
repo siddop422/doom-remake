@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 project(SIDD64 VERSION 0.1.0 LANGUAGES C CXX)
+include(CTest)
 
 if(NOT WIN32)
   message(FATAL_ERROR "SIDD64's first native frontend target is Windows 10/11 x64.")
@@ -89,3 +90,12 @@ install(FILES README.md CORE_PLAN.md DESTINATION docs)
 install(FILES portable.flag DESTINATION . OPTIONAL)
 
 message(STATUS "SIDD64 frontend configured. N64 emulation core integration is a separate milestone.")
+
+if(BUILD_TESTING)
+  add_executable(sidd64_rom_tests
+    tests/rom_file_tests.cpp
+    src/rom_file.cpp
+  )
+  target_include_directories(sidd64_rom_tests PRIVATE src)
+  add_test(NAME sidd64_rom_file_tests COMMAND sidd64_rom_tests)
+endif()

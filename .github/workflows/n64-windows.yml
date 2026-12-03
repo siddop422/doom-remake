@@ -21,6 +21,9 @@ jobs:
         run: cmake -S n64 -B n64/build -A x64 -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build n64/build --config Release --parallel
+      - name: Test ROM loader
+        run: ctest --test-dir n64/build -C Release --output-on-failure
+
       - name: Prepare portable folder and enforce size
         shell: pwsh
         run: |
