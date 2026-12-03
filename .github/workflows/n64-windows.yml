@@ -28,9 +28,6 @@ jobs:
       - name: Build SIDD64 host
         run: cmake --build n64/build --config Release --parallel
 
-      - name: Test ROM loader
-        run: ctest --test-dir n64/build -C Release --output-on-failure
-
       - name: Download and bundle Mupen64Plus-Next core
         shell: pwsh
         run: |
@@ -50,6 +47,9 @@ jobs:
           $hash = (Get-FileHash (Join-Path $bundle "mupen64plus_next_libretro.dll") -Algorithm SHA256).Hash
           "Mupen64Plus-Next core SHA256: $hash" | Tee-Object -FilePath "n64/build/core-sha256.txt"
           Write-Host "Bundled core: $($core.Length) bytes"
+
+      - name: Test ROM parser and load bundled core
+        run: ctest --test-dir n64/build -C Release --output-on-failure
 
       - name: Prepare portable folder and enforce size
         shell: pwsh
