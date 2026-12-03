@@ -125,7 +125,9 @@ if(BUILD_TESTING)
     target_sources(sidd64_core_smoke PRIVATE "${CMAKE_BINARY_DIR}/sidd64_core.rc")
     target_compile_definitions(sidd64_core_smoke PRIVATE SIDD64_HAS_EMBEDDED_CORE)
   endif()
-  add_test(NAME sidd64_core_loader_smoke
-    COMMAND sidd64_core_smoke "${CMAKE_BINARY_DIR}/core-smoke-data"
-  )
+  if(SIDD64_CORE_PATH)
+    add_test(NAME sidd64_core_loader_smoke
+      COMMAND sidd64_core_smoke "${CMAKE_BINARY_DIR}/core-smoke-data"
+    )
+  endif()
 endif()
