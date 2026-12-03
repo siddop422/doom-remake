@@ -2,8 +2,11 @@
 #include "logger.hpp"
 #include <SDL3/SDL_opengl.h>
 #include <algorithm>
+#include <array>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -16,19 +19,46 @@ std::string to_utf8(const std::filesystem::path& path) {
     const auto value = path.u8string();
     return std::string(reinterpret_cast<const char*>(value.data()), value.size());
 }
-std::string option_default(const char* definition) {
-    if (!definition) return {};
-    const std::string text(definition);
-    const auto semicolon = text.find(';');
-    if (semicolon == std::string::npos) return {};
-    auto values = text.substr(semicolon + 1);
-    const auto first = values.find_first_not_of(" \t");
+std::string trim_option(std::string value) {
+    const auto first = value.find_first_not_of(" \t");
     if (first == std::string::npos) return {};
-    values.erase(0, first);
-    const auto end = values.find('|');
-    if (end != std::string::npos) values.resize(end);
-    return values;
+    const auto last = value.find_last_not_of(" \t");
+    return value.substr(first, last - first + 1);
 }
+CoreOption parse_option(const retro_variable& variable) {
+    CoreOption option;
+    if (!variable.key || !variable.value) return option;
+    option.key = variable.key;
+    const std::string definition(variable.value);
+    const auto semicolon = definition.find(';');
+    if (semicolon == std::string::npos) {
+        option.description = option.key;
+        option.values.push_back(trim_option(definition));
+    } else {
+        option.description = trim_option(definition.substr(0, semicolon));
+        const std::string values = definition.substr(semicolon + 1);
+        std::size_t start = 0;
+        while (start <= values.size()) {
+            const auto end = values.find('|', start);
+            auto value = trim_option(values.substr(start, end == std::string::npos ? std::string::npos : end - start));
+            if (!value.empty()) option.values.push_back(std::move(value));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+    }
+    if (!option.values.empty()) option.value = option.values.front();
+    if (option.description.empty()) option.description = option.key;
+    return option;
+}
+#pragma pack(push, 1)
+struct SaveStateHeader {
+    char magic[8] = {'S','I','D','D','6','4','S','T'};
+    std::uint32_t version = 1;
+    std::uint32_t crc1 = 0;
+    std::uint32_t crc2 = 0;
+    std::uint64_t payload_size = 0;
+};
+#pragma pack(pop)
 bool extract_embedded_core(const std::filesystem::path& destination, std::string& error) {
 #ifdef SIDD64_HAS_EMBEDDED_CORE
     const HMODULE executable = GetModuleHandleW(nullptr);
@@ -86,6 +116,10 @@ bool extract_embedded_core(const std::filesystem::path& destination, std::string
 
 N64Core::~N64Core() {
     stop_game();
+    for (auto*& gamepad : gamepads_) {
+        if (gamepad) SDL_CloseGamepad(gamepad);
+        gamepad = nullptr;
+    }
     if (initialized_ && retro_deinit_) retro_deinit_();
     initialized_ = false;
     if (module_) FreeLibrary(module_);
@@ -99,6 +133,8 @@ bool N64Core::load(const std::filesystem::path& core_dll,
                    std::string& error) {
     if (available()) return true;
     std::error_code ec;
+    system_directory_ = system_directory;
+    save_directory_ = save_directory;
     std::filesystem::create_directories(system_directory / "Mupen64plus", ec);
     ec.clear();
     std::filesystem::create_directories(save_directory, ec);
@@ -191,20 +227,32 @@ bool N64Core::resolve_api(std::string& error) {
     SIDD64_RESOLVE(retro_run)
     SIDD64_RESOLVE(retro_reset)
     SIDD64_RESOLVE(retro_set_controller_port_device)
+    SIDD64_RESOLVE(retro_serialize_size)
+    SIDD64_RESOLVE(retro_serialize)
+    SIDD64_RESOLVE(retro_unserialize)
+    retro_cheat_reset_ = reinterpret_cast<decltype(retro_cheat_reset_)>(GetProcAddress(module_, "retro_cheat_reset"));
+    retro_cheat_set_ = reinterpret_cast<decltype(retro_cheat_set_)>(GetProcAddress(module_, "retro_cheat_set"));
 #undef SIDD64_RESOLVE
     return true;
 }
 
 bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
     if (!available()) {
-        error = "The N64 core is not ready. Check the bundled core module.";
+        error = "The N64 core is not ready. Check the bundled core module and open Logs & diagnostics.";
         return false;
     }
     if (!image.ok || !image.normalized_bytes || image.normalized_bytes->empty()) {
         error = "The selected image could not be passed to the N64 core.";
         return false;
     }
+    if (image.info.is_64dd_disk && !has_64dd_firmware()) {
+        error = "This is a 64DD disk (.ndd), but IPL firmware was not found. Place your legally obtained IPL.n64 at: " +
+                firmware_path().string() + ". Ordinary N64 cartridges do not require 64DD firmware.";
+        logger().error(error);
+        return false;
+    }
     stop_game();
+    last_core_message_.clear();
 
     game_bytes_ = image.normalized_bytes;
     game_path_utf8_ = to_utf8(image.info.path);
@@ -221,7 +269,13 @@ bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
     pixel_format_ok_ = true;
     if (!retro_load_game_(&game)) {
         game_bytes_.reset();
-        error = "Mupen64Plus-Next rejected this image. For 64DD, check that the matching IPL.n64 firmware is present in PortableData/system/Mupen64plus.";
+        const std::string detail = last_core_message_.empty()
+            ? "The core did not report a more specific reason."
+            : "Core message: " + last_core_message_;
+        if (image.info.is_64dd_disk)
+            error = "Mupen64Plus-Next rejected this 64DD disk. Verify IPL firmware and the correct disk/cartridge pairing. " + detail;
+        else
+            error = "Mupen64Plus-Next rejected this cartridge image. Check the ROM dump and core compatibility. This is not a 64DD firmware error. " + detail;
         logger().error(error);
         return false;
     }
@@ -249,10 +303,17 @@ bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
         ? av_info_.timing.sample_rate : 44100.0);
     audio_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
                                                &audio_spec, nullptr, nullptr);
-    if (audio_stream_) SDL_ResumeAudioStreamDevice(audio_stream_);
-    else logger().warning(std::string("Audio device unavailable: ") + SDL_GetError());
+    if (audio_stream_) {
+        SDL_SetAudioStreamGain(audio_stream_, audio_gain_);
+        SDL_ResumeAudioStreamDevice(audio_stream_);
+    } else logger().warning(std::string("Audio device unavailable: ") + SDL_GetError());
 
     game_loaded_ = true;
+    game_crc1_ = image.info.crc1;
+    game_crc2_ = image.info.crc2;
+    fps_window_start_ = std::chrono::steady_clock::now();
+    frames_in_window_ = 0;
+    frame_time_ms_ = 0.0;
     logger().info("Started N64 image: " + game_title_ + " (" + game_path_utf8_ + ")");
     if (!hw_context_ready_) {
         error = "The core loaded the content but did not request an OpenGL hardware context; this build cannot present its frames.";
@@ -266,6 +327,8 @@ bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
 void N64Core::stop_game() {
     if (game_loaded_ && retro_unload_game_) retro_unload_game_();
     game_loaded_ = false;
+    game_crc1_ = 0;
+    game_crc2_ = 0;
     if (hw_context_ready_ && hw_render_.context_destroy) hw_render_.context_destroy();
     hw_context_ready_ = false;
     close_audio();
@@ -280,7 +343,135 @@ void N64Core::close_audio() {
     }
 }
 void N64Core::run_frame() {
-    if (game_loaded_ && retro_run_) retro_run_();
+    if (!game_loaded_ || !retro_run_) return;
+    refresh_gamepads();
+    const auto started = std::chrono::steady_clock::now();
+    retro_run_();
+    const auto finished = std::chrono::steady_clock::now();
+    frame_time_ms_ = std::chrono::duration<double, std::milli>(finished - started).count();
+    ++frames_in_window_;
+    if (fps_window_start_ == std::chrono::steady_clock::time_point{})
+        fps_window_start_ = finished;
+    const auto elapsed = finished - fps_window_start_;
+    if (elapsed >= std::chrono::seconds(1)) {
+        fps_ = static_cast<double>(frames_in_window_) / std::chrono::duration<double>(elapsed).count();
+        frames_in_window_ = 0;
+        fps_window_start_ = finished;
+    }
+}
+void N64Core::reset_game() {
+    if (game_loaded_ && retro_reset_) retro_reset_();
+}
+std::filesystem::path N64Core::firmware_path() const {
+    return system_directory_ / "Mupen64plus" / "IPL.n64";
+}
+bool N64Core::has_64dd_firmware() const {
+    std::error_code ec;
+    const auto path = firmware_path();
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+    return std::filesystem::file_size(path, ec) > 0 && !ec;
+}
+bool N64Core::set_core_option(const std::string& key, const std::string& value) {
+    const auto option = std::find_if(core_options_list_.begin(), core_options_list_.end(),
+        [&](const CoreOption& item) { return item.key == key; });
+    if (option == core_options_list_.end() ||
+        std::find(option->values.begin(), option->values.end(), value) == option->values.end()) return false;
+    if (option->value == value) return true;
+    option->value = value;
+    core_options_[key] = value;
+    core_options_dirty_ = true;
+    return true;
+}
+void N64Core::set_audio_gain(float gain) {
+    audio_gain_ = std::clamp(gain, 0.0f, 1.5f);
+    if (audio_stream_) SDL_SetAudioStreamGain(audio_stream_, audio_gain_);
+}
+void N64Core::set_cheat(unsigned index, bool enabled, const std::string& code) {
+    if (game_loaded_ && retro_cheat_set_) retro_cheat_set_(index, enabled, code.c_str());
+}
+void N64Core::clear_cheats() {
+    if (game_loaded_ && retro_cheat_reset_) retro_cheat_reset_();
+}
+bool N64Core::save_state(unsigned slot, std::string& error) const {
+    if (!game_loaded_) { error = "Start a game before saving a state."; return false; }
+    const std::size_t size = retro_serialize_size_ ? retro_serialize_size_() : 0;
+    if (!size || size > 256u * 1024u * 1024u) { error = "The core reported an invalid state size."; return false; }
+    std::vector<std::uint8_t> payload(size);
+    if (!retro_serialize_ || !retro_serialize_(payload.data(), payload.size())) {
+        error = "The core could not serialize the current game."; return false;
+    }
+    SaveStateHeader header;
+    header.crc1 = game_crc1_;
+    header.crc2 = game_crc2_;
+    header.payload_size = payload.size();
+    const auto directory = save_directory_ / "states";
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) { error = "Could not create state folder: " + ec.message(); return false; }
+    const auto target = directory / ("slot" + std::to_string(std::clamp(slot, 1u, 10u)) + ".s64state");
+    auto temporary = target;
+    temporary += ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) { error = "Could not create the save-state file."; return false; }
+        output.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        output.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        output.flush();
+        if (!output.good()) { error = "Writing the save-state file failed."; return false; }
+    }
+    std::filesystem::remove(target, ec);
+    ec.clear();
+    std::filesystem::rename(temporary, target, ec);
+    if (ec) { std::filesystem::remove(temporary); error = "Could not finish saving state: " + ec.message(); return false; }
+    error.clear();
+    return true;
+}
+bool N64Core::load_state(unsigned slot, std::string& error) {
+    if (!game_loaded_) { error = "Start a game before loading a state."; return false; }
+    const auto path = save_directory_ / "states" / ("slot" + std::to_string(std::clamp(slot, 1u, 10u)) + ".s64state");
+    std::ifstream input(path, std::ios::binary);
+    if (!input) { error = "No saved state exists in slot " + std::to_string(slot) + "."; return false; }
+    SaveStateHeader header{};
+    input.read(reinterpret_cast<char*>(&header), sizeof(header));
+    const char expected[8] = {'S','I','D','D','6','4','S','T'};
+    if (!input || std::memcmp(header.magic, expected, 8) != 0 || header.version != 1 ||
+        !header.payload_size || header.payload_size > 256u * 1024u * 1024u) {
+        error = "The save-state file is damaged or unsupported."; return false;
+    }
+    if (header.crc1 != game_crc1_ || header.crc2 != game_crc2_) {
+        error = "This state belongs to a different cartridge image."; return false;
+    }
+    std::vector<std::uint8_t> payload(static_cast<std::size_t>(header.payload_size));
+    input.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    if (!input || static_cast<std::size_t>(input.gcount()) != payload.size()) {
+        error = "The save-state file is truncated."; return false;
+    }
+    if (!retro_unserialize_ || !retro_unserialize_(payload.data(), payload.size())) {
+        error = "The core rejected this save-state data."; return false;
+    }
+    error.clear();
+    return true;
+}
+int N64Core::connected_gamepads() const {
+    return static_cast<int>(std::count_if(gamepads_.begin(), gamepads_.end(),
+        [](SDL_Gamepad* pad) { return pad && SDL_GamepadConnected(pad); }));
+}
+void N64Core::refresh_gamepads() {
+    for (auto*& pad : gamepads_) {
+        if (pad && !SDL_GamepadConnected(pad)) { SDL_CloseGamepad(pad); pad = nullptr; }
+    }
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    if (!ids) return;
+    for (int i = 0; i < count; ++i) {
+        const bool opened = std::any_of(gamepads_.begin(), gamepads_.end(),
+            [&](SDL_Gamepad* pad) { return pad && SDL_GetGamepadID(pad) == ids[i]; });
+        if (opened) continue;
+        const auto free_slot = std::find(gamepads_.begin(), gamepads_.end(), nullptr);
+        if (free_slot == gamepads_.end()) break;
+        *free_slot = SDL_OpenGamepad(ids[i]);
+    }
+    SDL_free(ids);
 }
 bool N64Core::key_down(SDL_Scancode key) const {
     const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -323,7 +514,8 @@ bool RETRO_CALLCONV N64Core::environment(unsigned command, void* data) {
             return true;
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
             if (!data) return false;
-            *static_cast<bool*>(data) = false;
+            *static_cast<bool*>(data) = self->core_options_dirty_;
+            self->core_options_dirty_ = false;
             return true;
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             if (!data) return false;
@@ -339,8 +531,14 @@ bool RETRO_CALLCONV N64Core::environment(unsigned command, void* data) {
         case RETRO_ENVIRONMENT_SET_VARIABLES: {
             if (!data) return false;
             const auto* variables = static_cast<const retro_variable*>(data);
-            for (std::size_t i = 0; variables[i].key && variables[i].value && i < 512; ++i)
-                self->core_options_[variables[i].key] = option_default(variables[i].value);
+            self->core_options_list_.clear();
+            self->core_options_.clear();
+            for (std::size_t i = 0; variables[i].key && variables[i].value && i < 512; ++i) {
+                auto option = parse_option(variables[i]);
+                if (option.key.empty() || option.values.empty()) continue;
+                self->core_options_[option.key] = option.value;
+                self->core_options_list_.push_back(std::move(option));
+            }
             return true;
         }
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
@@ -404,38 +602,52 @@ void RETRO_CALLCONV N64Core::input_poll() {}
 int16_t RETRO_CALLCONV N64Core::input_state(unsigned port, unsigned device,
                                              unsigned index, unsigned id) {
     auto* self = active_;
-    if (!self || port != 0) return 0;
+    if (!self || port >= self->gamepads_.size()) return 0;
+    SDL_Gamepad* pad = self->gamepads_[port];
+    const bool keyboard = port == 0 && !pad;
+    const auto pressed = [pad, keyboard, self](SDL_GamepadButton button, SDL_Scancode key) -> int16_t {
+        return (pad && SDL_GetGamepadButton(pad, button)) || (keyboard && self->key_down(key));
+    };
     if (device == RETRO_DEVICE_JOYPAD) {
         switch (id) {
-            case RETRO_DEVICE_ID_JOYPAD_B: return self->key_down(SDL_SCANCODE_Z);
-            case RETRO_DEVICE_ID_JOYPAD_Y: return self->key_down(SDL_SCANCODE_X);
-            case RETRO_DEVICE_ID_JOYPAD_SELECT: return self->key_down(SDL_SCANCODE_RSHIFT);
-            case RETRO_DEVICE_ID_JOYPAD_START: return self->key_down(SDL_SCANCODE_RETURN);
-            case RETRO_DEVICE_ID_JOYPAD_UP: return self->key_down(SDL_SCANCODE_UP);
-            case RETRO_DEVICE_ID_JOYPAD_DOWN: return self->key_down(SDL_SCANCODE_DOWN);
-            case RETRO_DEVICE_ID_JOYPAD_LEFT: return self->key_down(SDL_SCANCODE_LEFT);
-            case RETRO_DEVICE_ID_JOYPAD_RIGHT: return self->key_down(SDL_SCANCODE_RIGHT);
-            case RETRO_DEVICE_ID_JOYPAD_A: return self->key_down(SDL_SCANCODE_C);
-            case RETRO_DEVICE_ID_JOYPAD_X: return self->key_down(SDL_SCANCODE_V);
-            case RETRO_DEVICE_ID_JOYPAD_L: return self->key_down(SDL_SCANCODE_Q);
-            case RETRO_DEVICE_ID_JOYPAD_R: return self->key_down(SDL_SCANCODE_E);
-            case RETRO_DEVICE_ID_JOYPAD_L2: return self->key_down(SDL_SCANCODE_1);
-            case RETRO_DEVICE_ID_JOYPAD_R2: return self->key_down(SDL_SCANCODE_3);
+            case RETRO_DEVICE_ID_JOYPAD_B: return pressed(SDL_GAMEPAD_BUTTON_WEST, SDL_SCANCODE_Z);
+            case RETRO_DEVICE_ID_JOYPAD_Y: return pressed(SDL_GAMEPAD_BUTTON_NORTH, SDL_SCANCODE_X);
+            case RETRO_DEVICE_ID_JOYPAD_SELECT: return pressed(SDL_GAMEPAD_BUTTON_BACK, SDL_SCANCODE_RSHIFT);
+            case RETRO_DEVICE_ID_JOYPAD_START: return pressed(SDL_GAMEPAD_BUTTON_START, SDL_SCANCODE_RETURN);
+            case RETRO_DEVICE_ID_JOYPAD_UP: return pressed(SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_SCANCODE_UP);
+            case RETRO_DEVICE_ID_JOYPAD_DOWN: return pressed(SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_SCANCODE_DOWN);
+            case RETRO_DEVICE_ID_JOYPAD_LEFT: return pressed(SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_SCANCODE_LEFT);
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT: return pressed(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_SCANCODE_RIGHT);
+            case RETRO_DEVICE_ID_JOYPAD_A: return pressed(SDL_GAMEPAD_BUTTON_SOUTH, SDL_SCANCODE_C);
+            case RETRO_DEVICE_ID_JOYPAD_X: return pressed(SDL_GAMEPAD_BUTTON_EAST, SDL_SCANCODE_V);
+            case RETRO_DEVICE_ID_JOYPAD_L: return pressed(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_SCANCODE_Q);
+            case RETRO_DEVICE_ID_JOYPAD_R: return pressed(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_SCANCODE_E);
+            case RETRO_DEVICE_ID_JOYPAD_L2:
+                return (pad && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) || (keyboard && self->key_down(SDL_SCANCODE_1));
+            case RETRO_DEVICE_ID_JOYPAD_R2:
+                return (pad && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) || (keyboard && self->key_down(SDL_SCANCODE_3));
             default: return 0;
         }
     }
     if (device == RETRO_DEVICE_ANALOG) {
-        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
-            if (id == RETRO_DEVICE_ID_ANALOG_X)
-                return self->keyboard_axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
-            if (id == RETRO_DEVICE_ID_ANALOG_Y)
-                return self->keyboard_axis(SDL_SCANCODE_W, SDL_SCANCODE_S);
-        }
-        if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
-            if (id == RETRO_DEVICE_ID_ANALOG_X)
-                return self->keyboard_axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
-            if (id == RETRO_DEVICE_ID_ANALOG_Y)
-                return self->keyboard_axis(SDL_SCANCODE_I, SDL_SCANCODE_K);
+        if (pad) {
+            if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+                if (id == RETRO_DEVICE_ID_ANALOG_X) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+                if (id == RETRO_DEVICE_ID_ANALOG_Y) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+            }
+            if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+                if (id == RETRO_DEVICE_ID_ANALOG_X) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+                if (id == RETRO_DEVICE_ID_ANALOG_Y) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+            }
+        } else if (keyboard) {
+            if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+                if (id == RETRO_DEVICE_ID_ANALOG_X) return self->keyboard_axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
+                if (id == RETRO_DEVICE_ID_ANALOG_Y) return self->keyboard_axis(SDL_SCANCODE_W, SDL_SCANCODE_S);
+            }
+            if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+                if (id == RETRO_DEVICE_ID_ANALOG_X) return self->keyboard_axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
+                if (id == RETRO_DEVICE_ID_ANALOG_Y) return self->keyboard_axis(SDL_SCANCODE_I, SDL_SCANCODE_K);
+            }
         }
     }
     return 0;
@@ -451,6 +663,7 @@ void RETRO_CALLCONV N64Core::log_printf(enum retro_log_level level, const char* 
     va_start(args, format);
     vsnprintf_s(buffer, sizeof(buffer), _TRUNCATE, format, args);
     va_end(args);
+    if (active_ && level >= RETRO_LOG_WARN) active_->last_core_message_ = buffer;
     if (level >= RETRO_LOG_ERROR) logger().error(buffer);
     else if (level >= RETRO_LOG_WARN) logger().warning(buffer);
     else logger().info(buffer);

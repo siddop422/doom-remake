@@ -1,6 +1,9 @@
 #pragma once
 #include "rom_file.hpp"
 #include <SDL3/SDL.h>
+#include <array>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -10,6 +13,12 @@
 #include <libretro.h>
 
 namespace sidd64 {
+struct CoreOption {
+    std::string key;
+    std::string description;
+    std::vector<std::string> values;
+    std::string value;
+};
 class N64Core {
 public:
     N64Core() = default;
@@ -24,6 +33,18 @@ public:
     bool start_game(const RomLoadResult& image, std::string& error);
     void stop_game();
     void run_frame();
+    void reset_game();
+    bool save_state(unsigned slot, std::string& error) const;
+    bool load_state(unsigned slot, std::string& error);
+    bool set_core_option(const std::string& key, const std::string& value);
+    void set_audio_gain(float gain);
+    void set_cheat(unsigned index, bool enabled, const std::string& code);
+    void clear_cheats();
+    [[nodiscard]] bool has_64dd_firmware() const;
+    [[nodiscard]] std::filesystem::path firmware_path() const;
+    [[nodiscard]] const std::vector<CoreOption>& core_options() const { return core_options_list_; }
+    [[nodiscard]] int connected_gamepads() const;
+    [[nodiscard]] double frame_time_ms() const { return frame_time_ms_; }
     [[nodiscard]] bool available() const { return module_ != nullptr && initialized_; }
     [[nodiscard]] bool game_loaded() const { return game_loaded_; }
     [[nodiscard]] const std::string& version() const { return version_; }
@@ -48,6 +69,7 @@ private:
     void close_audio();
     bool key_down(SDL_Scancode key) const;
     int16_t keyboard_axis(SDL_Scancode negative, SDL_Scancode positive) const;
+    void refresh_gamepads();
 
     HMODULE module_ = nullptr;
     bool initialized_ = false;
@@ -55,6 +77,18 @@ private:
     bool hw_context_ready_ = false;
     bool software_video_warning_ = false;
     bool pixel_format_ok_ = true;
+    bool core_options_dirty_ = false;
+    std::filesystem::path system_directory_;
+    std::filesystem::path save_directory_;
+    std::string last_core_message_;
+    std::vector<CoreOption> core_options_list_;
+    std::array<SDL_Gamepad*, 4> gamepads_{};
+    std::chrono::steady_clock::time_point fps_window_start_{};
+    std::uint64_t frames_in_window_ = 0;
+    double frame_time_ms_ = 0.0;
+    std::uint32_t game_crc1_ = 0;
+    std::uint32_t game_crc2_ = 0;
+    float audio_gain_ = 0.80f;
     retro_hw_render_callback hw_render_{};
     retro_system_av_info av_info_{};
     SDL_AudioStream* audio_stream_ = nullptr;
@@ -85,6 +119,11 @@ private:
     SIDD64_RETRO_FN(retro_run);
     SIDD64_RETRO_FN(retro_reset);
     SIDD64_RETRO_FN(retro_set_controller_port_device);
+    SIDD64_RETRO_FN(retro_serialize_size);
+    SIDD64_RETRO_FN(retro_serialize);
+    SIDD64_RETRO_FN(retro_unserialize);
+    SIDD64_RETRO_FN(retro_cheat_reset);
+    SIDD64_RETRO_FN(retro_cheat_set);
 #undef SIDD64_RETRO_FN
 };
 } // namespace sidd64
