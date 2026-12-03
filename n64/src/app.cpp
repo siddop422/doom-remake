@@ -109,7 +109,7 @@ void App::draw_sidebar() {
     nav("  About", Page::About);
     ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 78);
     ImGui::Separator();
-    ImGui::TextDisabled("BUILD 0.1.0  |  CORE PENDING");
+    ImGui::TextDisabled("BUILD 0.2.0  |  N64 CORE");
     ImGui::TextDisabled("No game files included");
     ImGui::EndChild();
 }
@@ -282,7 +282,7 @@ void App::draw_about() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Text("Bundled emulation engine");
-    ImGui::BulletText("Mupen64Plus-Next (Libretro API), GPL-2.0-or-later upstream licensing.");
+    ImGui::BulletText("Mupen64Plus-Next (Libretro API), GPL-2.0 license included with the core package.");
     ImGui::BulletText("N64 CPU, RSP, RDP plugins, timing and audio emulation supplied by the core.");
     ImGui::BulletText("64DD .ndd loading is exposed; a matching user-supplied IPL may be required.");
     ImGui::BulletText("Common cartridge byte orders .z64, .v64 and .n64 are normalized before loading.");
@@ -345,7 +345,8 @@ void App::draw() {
     ImGui::Text("NINTENDO 64 EMULATOR");
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 166);
-    ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "CORE NOT CONNECTED");
+    ImGui::TextColored(core_.available() ? ImVec4(0.34f, 0.83f, 0.58f, 1.0f) : ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+                       core_.available() ? "CORE READY" : "CORE MISSING");
     ImGui::EndChild();
     ImGui::Spacing();
     switch (page_) {
