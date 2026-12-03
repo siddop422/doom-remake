@@ -173,11 +173,6 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = "sidd64-core-v0.3.0"
-          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists; existing published assets are left unchanged."
-            exit 0
-          }
           $notes = @'
           # SIDD64 v0.3.0 — Integrated N64 emulator preview
 
@@ -190,6 +185,7 @@ jobs:
           - Basic in-game cheat-code submission and clear-cheats command.
           - Local logs, crash minidumps and diagnostic-report copying.
           - Standalone EXE, portable ZIP and LZMA2 per-user installer.
+          - A headless --self-test command verifies the embedded core can be extracted and initialized without requiring a graphics driver.
 
           Known limitations: compatibility is not guaranteed for all games; only the OpenGL 3.3 host path is connected; gamepad remapping, rewind, full cheat management, debugger, frame advance and netplay are not included. 64DD firmware, disks and commercial ROMs are not bundled.
           '@
@@ -203,8 +199,22 @@ jobs:
             "n64/build/size-report.txt",
             "n64/README.md",
             "n64/CHANGELOG.md",
-            "n64/third_party/mupen64plus-next/LICENSE",
-            "n64/third_party/libretro/LICENSE"
+            "n64/build/package/SIDD64/MUPEN64PLUS-LICENSE.txt",
+            "n64/build/package/SIDD64/LIBRETRO-API-LICENSE.txt"
           )
-          & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "SIDD64 v0.3.0 — N64 Emulator Preview" --notes-file $notesPath --target $env:GITHUB_SHA --prerelease
-          if ($LASTEXITCODE -ne 0) { throw "GitHub Release creation failed." }
+
+          # Create a draft once, then attach/replace assets. This also repairs an
+          # incomplete draft if a previous upload failed partway through.
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            & gh release create $tag --repo $env:GITHUB_REPOSITORY --title "SIDD64 v0.3.0 — N64 Emulator Preview" --notes-file $notesPath --target $env:GITHUB_SHA --prerelease --draft
+            if ($LASTEXITCODE -ne 0) { throw "Could not create the SIDD64 release draft." }
+          } else {
+            Write-Host "Release $tag exists; refreshing its assets from this tested build."
+          }
+
+          & gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload all SIDD64 release assets." }
+
+          & gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish the SIDD64 prerelease." }
