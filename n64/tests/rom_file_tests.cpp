@@ -110,6 +110,11 @@ int main() {
         require(disk.ok, "64DD disk image was not recognized");
         require(disk.info.is_64dd_disk, "64DD image was not marked as a disk");
         require(disk.info.byte_order == "64DD disk image", "64DD image label mismatch");
+        require(disk.normalized_bytes != nullptr, "64DD image bytes were not loaded");
+        require(disk.normalized_bytes->size() == 512, "64DD image byte count mismatch");
+        require(std::all_of(disk.normalized_bytes->begin(), disk.normalized_bytes->end(),
+                            [](std::uint8_t value) { return value == 0x5a; }),
+                "64DD image data was not preserved");
 
         require(sidd64::format_bytes(1) == "1 bytes", "Byte formatter mismatch");
         require(sidd64::format_bytes(1024) == "1.0 KiB", "KiB formatter mismatch");
