@@ -1,6 +1,6 @@
 # SIDD64 — Nintendo 64 Emulator
 
-**Status: integrated N64 core preview (Windows x64).** SIDD64 now hosts the Mupen64Plus-Next Libretro core as a bundled local DLL. The release ZIP contains both the frontend and core; no core download or internet connection is required when launching games.
+**Status: self-contained integrated N64 core preview (Windows x64).** The Mupen64Plus-Next Libretro core is embedded inside `SIDD64.exe` as a Windows resource. The EXE extracts the core to a local cache on first launch; the user does not need a separate core folder or an internet connection.
 
 ## What is included
 
@@ -16,11 +16,10 @@
 
 ## Offline use
 
-1. Download and extract `SIDD64-portable-win-x64.zip`.
-2. Keep `SIDD64.exe`, `portable.flag` and the `cores` folder together.
-3. Open `SIDD64.exe`, choose **Add image**, select your own N64 game dump, then press **Play selected**.
+1. Download and extract `SIDD64-portable-win-x64.zip`, or run the standalone `SIDD64.exe`.
+2. Open `SIDD64.exe`, choose **Add image**, select your own N64 game dump, then press **Play selected**.
 
-The bundled core is loaded from `cores/mupen64plus_next_libretro.dll`. During play, SIDD64 does not download cores, ROMs, firmware, artwork or updates and does not contact online services. The build workflow downloads the upstream core once and places it inside the release package.
+The core is embedded in the EXE and extracted locally to `PortableData/cores` (portable mode) or the per-user SIDD64 data folder. During play, SIDD64 does not download cores, ROMs, firmware, artwork or updates and does not contact online services. The build workflow downloads the upstream core once and embeds it in the executable.
 
 ## Keyboard controls
 
@@ -62,7 +61,7 @@ cmake --build n64/build --config Release --parallel
 ctest --test-dir n64/build -C Release --output-on-failure
 ```
 
-The release workflow downloads the upstream Windows x64 Mupen64Plus-Next Libretro core from the official Libretro buildbot and bundles it in `cores/`. That download is a build-time packaging step, not a runtime dependency.
+To create the self-contained release EXE, download the Windows x64 Mupen64Plus-Next Libretro DLL from the official Libretro buildbot and pass it to CMake with `-DSIDD64_CORE_PATH=C:/path/to/mupen64plus_next_libretro.dll`. CMake embeds it into the executable resource section. This download is a build-time step, not a runtime dependency.
 
 ## Third-party notices
 
