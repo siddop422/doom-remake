@@ -22,40 +22,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure
-        run: cmake -S n64 -B n64/build -A x64
-
-      - name: Build SIDD64 host
-        run: cmake --build n64/build --config Release --parallel
-
-      - name: Download and bundle Mupen64Plus-Next core
+      - name: Fetch upstream core for embedding
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "mupen64plus_next_libretro.dll.zip"
           $extract = Join-Path $env:RUNNER_TEMP "sidd64-n64-core"
           $url = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mupen64plus_next_libretro.dll.zip"
-          Write-Host "Downloading the Windows x64 N64 emulation core from the official Libretro buildbot..."
+          Write-Host "Downloading the Windows x64 N64 core from the official Libretro buildbot for embedding..."
           Invoke-WebRequest -Uri $url -OutFile $archive
           Expand-Archive -Path $archive -DestinationPath $extract -Force
           $core = Get-ChildItem $extract -Filter "mupen64plus_next_libretro.dll" -Recurse | Select-Object -First 1
           if (-not $core) { throw "The official core archive did not contain mupen64plus_next_libretro.dll." }
-          $bundle = "n64/build/package/SIDD64/cores"
-          New-Item -ItemType Directory -Force $bundle | Out-Null
-          Copy-Item $core.FullName (Join-Path $bundle "mupen64plus_next_libretro.dll")
+          New-Item -ItemType Directory -Force "n64/build/package/SIDD64" | Out-Null
           Copy-Item "n64/third_party/mupen64plus-next/LICENSE" "n64/build/package/SIDD64/MUPEN64PLUS-LICENSE.txt"
-          Copy-Item "n64/third_party/libretro/libretro.h" "n64/build/package/SIDD64/LIBRETRO-API-LICENSE.txt"
-          $hash = (Get-FileHash (Join-Path $bundle "mupen64plus_next_libretro.dll") -Algorithm SHA256).Hash
-          "Mupen64Plus-Next core SHA256: $hash" | Tee-Object -FilePath "n64/build/core-sha256.txt"
-          Write-Host "Bundled core: $($core.Length) bytes"
+          Copy-Item "n64/third_party/libretro/LICENSE" "n64/build/package/SIDD64/LIBRETRO-API-LICENSE.txt"
+          $hash = (Get-FileHash $core.FullName -Algorithm SHA256).Hash
+          "Embedded Mupen64Plus-Next core SHA256: $hash" | Tee-Object -FilePath "n64/build/core-sha256.txt"
+          "SIDD64_CORE_PATH=$($core.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Core DLL will be embedded in the SIDD64.exe Windows resource section ($($core.Length) bytes)."
 
-      - name: Test ROM parser and load bundled core
+      - name: Configure with embedded core
+        shell: pwsh
+        run: cmake -S n64 -B n64/build -A x64 "-DSIDD64_CORE_PATH=$env:SIDD64_CORE_PATH"
+
+      - name: Build SIDD64 host
+        run: cmake --build n64/build --config Release --parallel
+
+      - name: Test ROM parser and embedded core
         run: ctest --test-dir n64/build -C Release --output-on-failure
 
-      - name: Prepare portable folder and enforce size
+      - name: Prepare self-contained portable package
         shell: pwsh
         run: |
           $out = "n64/build/package/SIDD64"
-          New-Item -ItemType Directory -Force $out | Out-Null
           $exe = Get-ChildItem "n64/build/out" -Filter "SIDD64.exe" -Recurse | Select-Object -First 1
           if (-not $exe) { throw "SIDD64.exe was not produced." }
           Copy-Item $exe.FullName "$out/SIDD64.exe"
@@ -63,8 +62,8 @@ jobs:
           Copy-Item "n64/README.md" "$out/README.txt"
           $bytes = (Get-ChildItem $out -Recurse -File | Measure-Object -Property Length -Sum).Sum
           $mib = [math]::Round($bytes / 1MB, 2)
-          "Portable package size: $mib MiB" | Tee-Object -FilePath "n64/build/size-report.txt"
-          if ($bytes -gt 20MB) { throw "Portable package exceeds 20 MiB ($mib MiB)." }
+          "Self-contained portable package size: $mib MiB" | Tee-Object -FilePath "n64/build/size-report.txt"
+          if ($bytes -gt 20MB) { throw "Self-contained package exceeds 20 MiB ($mib MiB)." }
 
       - name: Archive portable package
         shell: pwsh
@@ -73,7 +72,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SIDD64-windows-x64-core
+          name: SIDD64-windows-x64-self-contained
           path: |
             n64/build/package/SIDD64/**
             n64/build/SIDD64-portable-win-x64.zip
@@ -97,26 +96,26 @@ jobs:
           }
 
           $notes = @'
-          # SIDD64 v0.2.0 - Integrated N64 Core Preview
+          # SIDD64 v0.2.0 - Self-Contained N64 Core Preview
 
-          This Windows x64 portable preview now bundles the Mupen64Plus-Next Nintendo 64 emulation core locally. No internet connection is required to launch SIDD64 or play after the ZIP has been downloaded.
+          The Windows x64 SIDD64.exe now contains the Mupen64Plus-Next Nintendo 64 emulation core embedded as a Windows resource. When first launched, it extracts that core to a local cache. No internet connection or separate core download is needed at runtime.
 
           ## Emulation
-          - Mupen64Plus-Next via the Libretro API (core DLL is included in the portable ZIP).
-          - Native N64 CPU/RSP/RDP execution, OpenGL 3.3 hardware rendering and audio callbacks are connected to the SIDD64 host.
-          - Cartridge images: .z64, .v64, .n64, .bin and .u1 (the cartridge header is validated and byte order normalized).
-          - 64DD disk images: .ndd; a matching user-supplied 64DD IPL firmware and game pairing may be required.
-          - Keyboard input for player 1; see README.txt for the layout.
-          - Local settings, saves and logs; no telemetry or online services.
+          - Mupen64Plus-Next via the Libretro API, embedded in SIDD64.exe.
+          - N64 CPU/RSP/RDP execution, OpenGL 3.3 hardware rendering and audio callbacks are connected to the SIDD64 host.
+          - Cartridge images: .z64, .v64, .n64, .bin and .u1; valid cartridge headers are checked and byte order is normalized.
+          - 64DD disk images: .ndd; a compatible user-supplied 64DD IPL firmware and correct game/disk pairing may be required.
+          - Keyboard input for Player 1.
+          - Local saves, settings and logs. No online services or telemetry.
 
           ## Important limitations
-          - This is an early core integration preview. We have not validated compatibility against every commercial title; compatibility depends on the core and game dump.
-          - The bundled host currently uses the core's OpenGL 3.3 path. Vulkan and Direct3D render paths are not wired to this build.
-          - Dedicated SIDD64 menus for save states, rewind, cheats, debugger, controller remapping and netplay are not yet implemented.
+          - This is an early core integration preview. Compatibility has not been validated against every commercial title.
+          - The host uses the core's OpenGL 3.3 path. Vulkan and Direct3D rendering are not wired into this build.
+          - Dedicated SIDD64 menus for save states, rewind, cheats, debugger, controller remapping and netplay are still pending.
           - N64 ROMs, 64DD disks and IPL firmware are not included.
 
           ## Legal
-          Mupen64Plus-Next is third-party GPL software. Its license is included in the package. Libretro API header license is included separately. This project is not affiliated with or endorsed by Nintendo.
+          Mupen64Plus-Next and the Libretro API are third-party components; their license notices are included in the ZIP and repository. This project is not affiliated with or endorsed by Nintendo.
           '@
           $notesPath = Join-Path $env:RUNNER_TEMP "SIDD64-release-notes.md"
           Set-Content -Path $notesPath -Value $notes -Encoding utf8
@@ -127,5 +126,5 @@ jobs:
             "n64/build/size-report.txt#size-report.txt",
             "n64/build/core-sha256.txt#core-sha256.txt"
           )
-          & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "SIDD64 v0.2.0 - Integrated N64 Core Preview" --notes-file $notesPath --target $env:GITHUB_SHA --prerelease
+          & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "SIDD64 v0.2.0 - Self-Contained N64 Core Preview" --notes-file $notesPath --target $env:GITHUB_SHA --prerelease
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release creation failed." }
