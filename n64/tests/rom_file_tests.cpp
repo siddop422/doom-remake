@@ -92,10 +92,14 @@ int main() {
         write_file(root / "fixture.z64", z64);
         write_file(root / "fixture.v64", v64);
         write_file(root / "fixture.n64", n64);
+        write_file(root / "fixture.r64", z64);
+        write_file(root / "fixture.rom", z64);
 
         verify_cartridge(root / "fixture.z64", z64, "Big-endian (.z64)");
         verify_cartridge(root / "fixture.v64", z64, "Byte-swapped (.v64)");
         verify_cartridge(root / "fixture.n64", z64, "Little-endian word-swapped (.n64)");
+        verify_cartridge(root / "fixture.r64", z64, "Big-endian (.z64)");
+        verify_cartridge(root / "fixture.rom", z64, "Big-endian (.z64)");
 
         write_file(root / "bad.rom", std::vector<std::uint8_t>(0x1000, 0));
         const auto bad = sidd64::load_n64_image(root / "bad.rom");
