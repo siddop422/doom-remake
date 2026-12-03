@@ -280,8 +280,7 @@ bool RETRO_CALLCONV N64Core::environment(unsigned command, void* data) {
         case RETRO_ENVIRONMENT_SET_HW_RENDER: {
             if (!data) return false;
             auto* hw = static_cast<retro_hw_render_callback*>(data);
-            if (hw->context_type != RETRO_HW_CONTEXT_OPENGL_CORE &&
-                hw->context_type != RETRO_HW_CONTEXT_OPENGL)
+            if (hw->context_type != RETRO_HW_CONTEXT_OPENGL_CORE)
                 return false;
             hw->get_current_framebuffer = &N64Core::current_framebuffer;
             hw->get_proc_address = &N64Core::get_proc_address;
@@ -334,7 +333,7 @@ void RETRO_CALLCONV N64Core::input_poll() {}
 int16_t RETRO_CALLCONV N64Core::input_state(unsigned port, unsigned device,
                                              unsigned index, unsigned id) {
     auto* self = active_;
-    if (!self || port >= 4) return 0;
+    if (!self || port != 0) return 0;
     if (device == RETRO_DEVICE_JOYPAD) {
         switch (id) {
             case RETRO_DEVICE_ID_JOYPAD_B: return self->key_down(SDL_SCANCODE_Z);
