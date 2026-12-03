@@ -1,27 +1,63 @@
 # SIDD64 — Nintendo 64 Emulator
 
-**Status: self-contained integrated N64 core preview (Windows x64).** The Mupen64Plus-Next Libretro core is embedded inside `SIDD64.exe` as a Windows resource. The EXE extracts the core to a local cache on first launch; the user does not need a separate core folder or an internet connection.
+**Version 0.3.0 preview — native Windows x64 emulator.** SIDD64 is a C++20 desktop frontend that embeds the Mupen64Plus-Next Libretro core inside `SIDD64.exe`. After the first local core extraction, normal play does not need an internet connection or a separate core download.
 
-## What is included
+## Windows downloads
 
-- Native Windows 10/11 x64 app, C++20 + Dear ImGui + SDL3.
-- Bundled Mupen64Plus-Next core with N64 CPU, RSP, RDP/video, timing and audio emulation.
-- OpenGL 3.3 core-profile rendering through the Libretro hardware-render API.
-- SDL3 audio output.
-- Keyboard controller mapping for Player 1.
-- Portable mode, local settings, local save folder, rotating logs and Windows crash minidumps.
-- ROM byte-order normalization for .z64 (big endian), .v64 (byte-swapped) and .n64 (word-swapped), plus header-validated .r64/.rom aliases.
-- Standard cartridge extensions: .z64, .v64, .n64, .bin and .u1. The loader also accepts .r64 and .rom (and other non-archive names) when the file contains a valid N64 cartridge header.
-- 64DD .ndd disk data is recognized and passed to the core. A compatible 64DD IPL firmware and the correct game/disk pairing may be required.
+The GitHub Actions release provides:
 
-## Offline use
+- **SIDD64.exe** — standalone self-contained application.
+- **SIDD64-Setup-v0.3.0.exe** — per-user Windows installer with Start Menu and optional desktop shortcuts.
+- **SIDD64-portable-win-x64.zip** — portable folder package. Keep `portable.flag` beside `SIDD64.exe`.
 
-1. Download and extract `SIDD64-portable-win-x64.zip`, or run the standalone `SIDD64.exe`.
-2. Open `SIDD64.exe`, choose **Add image**, select your own N64 game dump, then press **Play selected**.
+Installed copies store settings, saves, logs and firmware under `%LOCALAPPDATA%\SIDD64`. Portable copies store them under `PortableData` next to the executable. The uninstaller does not remove either location's user data.
 
-The core is embedded in the EXE and extracted locally to `PortableData/cores` (portable mode) or the per-user SIDD64 data folder. During play, SIDD64 does not download cores, ROMs, firmware, artwork or updates and does not contact online services. The build workflow downloads the upstream core once and embeds it in the executable.
+## Emulation and offline operation
 
-## Keyboard controls
+- Mupen64Plus-Next is embedded in the executable as a Windows resource.
+- The core is extracted to a local cache on first launch and reused on later launches.
+- The host uses OpenGL 3.3 core-profile hardware rendering and SDL3 audio.
+- No telemetry, ROM downloads, firmware downloads or online services are used during play.
+- The build workflow fetches the official Windows x64 core at build time; the resulting release is self-contained.
+
+## Cartridge and 64DD formats
+
+Common N64 cartridge byte orders are detected and normalized:
+
+| Extension | Handling |
+|---|---|
+| `.z64` | Big-endian |
+| `.v64` | Byte-swapped |
+| `.n64` | Word-swapped |
+| `.bin`, `.u1` | Accepted only with a valid N64 cartridge header |
+| `.r64`, `.rom` | Accepted with a valid N64 cartridge header |
+| `.ndd` | 64DD disk data is passed to Mupen64Plus-Next |
+
+The ROM reader enforces a 512 MiB safety limit. ZIP/7z/RAR archive extraction is not part of this build; extract an image before importing it.
+
+### 64DD firmware
+
+Only 64DD disk images need a compatible, user-supplied IPL. SIDD64 does not distribute copyrighted firmware.
+
+For portable installs, put your legally obtained firmware at:
+
+```text
+SIDD64/
+  PortableData/
+    system/
+      Mupen64plus/
+        IPL.n64
+```
+
+For installed copies, use:
+
+```text
+%LOCALAPPDATA%\SIDD64\system\Mupen64plus\IPL.n64
+```
+
+The Library and Overview pages show whether the file is present and provide an **Open firmware folder** shortcut. A present file is not proof that its region or contents match a particular disk. A 64DD disk may also require its matching cartridge and region. Ordinary `.z64`, `.n64` and `.v64` cartridge games do not need 64DD firmware.
+
+## Controls
 
 | N64 input | Keyboard |
 |---|---|
@@ -33,41 +69,48 @@ The core is embedded in the EXE and extracted locally to `PortableData/cores` (p
 | L / R | Q / E |
 | Start | Enter |
 
-Only Player 1 keyboard controls are connected in this preview. Four-port controller support in the core does not yet mean SIDD64 has completed gamepad mapping or remapping.
+Up to four SDL-compatible gamepads are detected and assigned to controller ports in connection order. The keyboard is the Player 1 fallback when no gamepad is connected to port 1. Custom controller remapping and saved profiles are not included yet.
 
-## 64DD
+## Settings available in v0.3.0
 
-Select an `.ndd` disk image like other content. The Mupen64Plus-Next core advertises 64DD support and uses the optional BIOS file `Mupen64plus/IPL.n64`. SIDD64 does not bundle copyrighted firmware. Place a legally obtained IPL at:
+- Window size presets from 960×600 through 1366×768.
+- Host OpenGL VSync.
+- Performance overlay with measured core FPS, per-frame core time and connected gamepad count.
+- Audio output volume control.
+- Core options exposed by the active Libretro core, with values saved to `settings.ini`.
+- Four controller ports with automatic SDL gamepad detection.
+- Save states in slots 1–10, with cartridge CRC checks before loading.
+- A basic single-slot Libretro cheat-code entry and clear-cheats command.
+- Local log viewer, Windows crash minidumps and a Copy Diagnostic Report command.
 
-`PortableData/system/Mupen64plus/IPL.n64`
+Save-state files are stored under `saves/states`. They use a SIDD64 header and the current cartridge CRCs to reject a state saved for another cartridge. The core must support Libretro serialization for the selected game.
 
-A disk image on its own is not necessarily a bootable game; the correct cartridge/disk pairing and region may be required.
+## Diagnostics
 
-## Current limitations
+The Logs & diagnostics page opens the local log and data folder or copies a diagnostic report to the clipboard. Startup, core loading, core log messages, firmware checks and game-launch failures are written locally. Windows unhandled exceptions create a minidump when that build option is enabled.
 
-- This is an early core integration preview. We have not tested every N64 game or claimed full compatibility.
-- OpenGL 3.3 is the only wired host rendering path in this build. Vulkan and Direct3D host backends are not connected.
-- Save data produced by the core is stored locally. The dedicated SIDD64 UI for state slots, rewind and cheat management is still pending.
-- Gamepad hot-plug/remapping, CPU/RSP/RDP debugger panels, achievements, recording and netplay are not implemented in the frontend yet.
-- Core options currently use the upstream defaults; a dedicated settings editor is still pending.
+## Known limitations
+
+- This is an early integration preview; compatibility is not guaranteed for every N64 title.
+- A successful build or successful core initialization does not prove that a game boots correctly.
+- Only the OpenGL 3.3 host hardware-rendering path is wired up. Vulkan and Direct3D presentation are not advertised.
+- The core's own published legacy Libretro options are exposed; a separate curated settings editor is not present.
+- Gamepad auto-assignment works for four ports, but remapping and profiles are not yet exposed.
+- Save states use the core serialization API. Rewind is not implemented.
+- Cheat entry is a basic one-slot UI, not a full cheat library/editor.
+- CPU/RSP/RDP debugger panels, frame stepping, recording and netplay are not implemented.
+- 64DD requires the correct user-supplied IPL and potentially a matching game cartridge/disk pair.
 
 ## Build from source
 
-Requirements: Windows 10/11 x64, Visual Studio 2022 Build Tools with C++ workload, CMake 3.25+ and Git. The first CMake configure fetches SDL3 and Dear ImGui sources.
+Requirements: Windows 10/11 x64, Visual Studio 2022 Build Tools with the C++ workload, CMake 3.25+ and Git. The first CMake configure downloads SDL3 and Dear ImGui sources.
 
 ```powershell
-cmake -S n64 -B n64/build -A x64
+cmake -S n64 -B n64/build -A x64 -DSIDD64_CORE_PATH=C:/path/to/mupen64plus_next_libretro.dll
 cmake --build n64/build --config Release --parallel
 ctest --test-dir n64/build -C Release --output-on-failure
 ```
 
-To create the self-contained release EXE, download the Windows x64 Mupen64Plus-Next Libretro DLL from the official Libretro buildbot and pass it to CMake with `-DSIDD64_CORE_PATH=C:/path/to/mupen64plus_next_libretro.dll`. CMake embeds it into the executable resource section. This download is a build-time step, not a runtime dependency.
+The official Libretro Windows x64 core is embedded into the executable during the release workflow. The core's GPL-2.0 license and the Libretro API notice are included in the release package. The corresponding source is present in the repository's third-party notices and links.
 
-## Third-party notices
-
-- Mupen64Plus-Next core: GPL-2.0; its license text is included as `MUPEN64PLUS-LICENSE.txt`.
-- Libretro API header: MIT-style license; its notice is included in `LIBRETRO-API-LICENSE.txt`.
-- Dear ImGui: MIT license.
-- SDL3: zlib license.
-
-No game ROMs, 64DD disks, IPL firmware, save files or copyrighted game data are included. SIDD64 is an independent project and is not affiliated with or endorsed by Nintendo.
+SIDD64 is an independent project and is not affiliated with or endorsed by Nintendo.
