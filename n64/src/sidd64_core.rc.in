@@ -1,0 +1,2 @@
+#include <windows.h>
+101 RCDATA "@SIDD64_CORE_RESOURCE_PATH@"
