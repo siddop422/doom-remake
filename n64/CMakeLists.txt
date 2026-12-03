@@ -99,4 +99,17 @@ if(BUILD_TESTING)
   )
   target_include_directories(sidd64_rom_tests PRIVATE src)
   add_test(NAME sidd64_rom_file_tests COMMAND sidd64_rom_tests)
+
+  add_executable(sidd64_core_smoke
+    tests/core_smoke.cpp
+    src/n64_core.cpp
+    src/logger.cpp
+  )
+  target_include_directories(sidd64_core_smoke PRIVATE src third_party/libretro)
+  target_link_libraries(sidd64_core_smoke PRIVATE SDL3::SDL3 opengl32)
+  target_compile_definitions(sidd64_core_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  add_test(NAME sidd64_core_loader_smoke
+    COMMAND sidd64_core_smoke
+      "${CMAKE_BINARY_DIR}/package/SIDD64/cores/mupen64plus_next_libretro.dll"
+  )
 endif()
