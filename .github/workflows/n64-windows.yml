@@ -1,4 +1,8 @@
 name: SIDD64 Windows build
+
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
@@ -49,3 +53,52 @@ jobs:
             n64/build/package/SIDD64/**
             n64/build/SIDD64-portable-win-x64.zip
             n64/build/size-report.txt
+
+      - name: Publish GitHub prerelease
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/n64-emulator'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "sidd64-preview-v0.1.0"
+          & gh --version
+          if ($LASTEXITCODE -ne 0) { throw "GitHub CLI is not available on this runner." }
+
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; leaving its published assets unchanged."
+            exit 0
+          }
+
+          $notes = @'
+          # SIDD64 v0.1.0 - Frontend Preview
+
+          This is an early Windows x64 frontend preview for the SIDD64 Nintendo 64 emulator project.
+
+          ## Included
+          - Native C++20 / Dear ImGui Windows application
+          - N64 cartridge header validation for .z64, .v64 and .n64
+          - Byte-order normalization and cartridge metadata extraction
+          - Basic .ndd disk-image recognition
+          - Portable settings, local logs and Windows crash minidumps
+
+          ## Important limitation
+          This preview is **not yet a playable N64 emulator**. The N64 CPU, RSP, RDP, audio and 64DD execution core have not yet been integrated. ROM validation does not mean a game can be launched.
+
+          ## Files
+          - SIDD64.exe - standalone application executable
+          - SIDD64-portable-win-x64.zip - portable folder package
+          - size-report.txt - measured extracted package size
+
+          No ROMs, copyrighted games, IPL or firmware are included.
+          '@
+          $notesPath = Join-Path $env:RUNNER_TEMP "SIDD64-release-notes.md"
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+
+          $assets = @(
+            "n64/build/package/SIDD64/SIDD64.exe#SIDD64.exe",
+            "n64/build/SIDD64-portable-win-x64.zip#SIDD64-portable-win-x64.zip",
+            "n64/build/size-report.txt#size-report.txt"
+          )
+          & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "SIDD64 v0.1.0 - Frontend Preview" --notes-file $notesPath --target $env:GITHUB_SHA --prerelease
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release creation failed." }
