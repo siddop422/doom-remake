@@ -156,6 +156,7 @@ bool N64Core::start_game(const RomLoadResult& image, std::string& error) {
     }
 
     retro_get_system_av_info_(&av_info_);
+    if (av_info_.timing.fps > 0.0) fps_ = av_info_.timing.fps;
     if (!pixel_format_ok_) {
         retro_unload_game_();
         game_bytes_.reset();
@@ -255,7 +256,7 @@ bool RETRO_CALLCONV N64Core::environment(unsigned command, void* data) {
             return true;
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             if (!data) return false;
-            *static_cast<unsigned*>(data) = 1;
+            *static_cast<unsigned*>(data) = 0;
             return true;
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             if (!data) return false;
