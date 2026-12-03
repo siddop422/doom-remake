@@ -40,7 +40,7 @@ private:
     static void RETRO_CALLCONV input_poll();
     static int16_t RETRO_CALLCONV input_state(unsigned port, unsigned device,
                                                unsigned index, unsigned id);
-    static intptr_t RETRO_CALLCONV current_framebuffer();
+    static uintptr_t RETRO_CALLCONV current_framebuffer();
     static retro_proc_address_t RETRO_CALLCONV get_proc_address(const char* name);
     static void RETRO_CALLCONV log_printf(enum retro_log_level level, const char* format, ...);
 
