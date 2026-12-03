@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 
 namespace sidd64 {
@@ -28,6 +29,59 @@ std::string option_default(const char* definition) {
     if (end != std::string::npos) values.resize(end);
     return values;
 }
+bool extract_embedded_core(const std::filesystem::path& destination, std::string& error) {
+#ifdef SIDD64_HAS_EMBEDDED_CORE
+    const HMODULE executable = GetModuleHandleW(nullptr);
+    const HRSRC resource = executable ? FindResourceW(executable, MAKEINTRESOURCEW(101), RT_RCDATA) : nullptr;
+    if (!resource) {
+        error = "The embedded N64 core resource is missing from this executable.";
+        return false;
+    }
+    const DWORD resource_size = SizeofResource(executable, resource);
+    const HGLOBAL loaded = LoadResource(executable, resource);
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    if (!bytes || resource_size == 0) {
+        error = "The embedded N64 core resource could not be read.";
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(destination.parent_path(), ec);
+    if (ec) {
+        error = "Could not create the local core cache: " + ec.message();
+        return false;
+    }
+    const auto temporary = destination.wstring() + L".tmp";
+    {
+        std::ofstream output(std::filesystem::path(temporary), std::ios::binary | std::ios::trunc);
+        if (!output) {
+            error = "Could not create the extracted N64 core file.";
+            return false;
+        }
+        output.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(resource_size));
+        output.flush();
+        if (!output.good()) {
+            error = "The embedded N64 core could not be written completely.";
+            return false;
+        }
+    }
+    std::filesystem::remove(destination, ec);
+    ec.clear();
+    std::filesystem::rename(std::filesystem::path(temporary), destination, ec);
+    if (ec) {
+        std::filesystem::remove(std::filesystem::path(temporary));
+        error = "Could not finish extracting the embedded N64 core: " + ec.message();
+        return false;
+    }
+    logger().info("Extracted embedded N64 core to " + to_utf8(destination));
+    return true;
+#else
+    (void)destination;
+    error = "The bundled N64 core is missing. This build has no embedded core resource.";
+    return false;
+#endif
+}
+
 } // namespace
 
 N64Core::~N64Core() {
@@ -52,19 +106,36 @@ bool N64Core::load(const std::filesystem::path& core_dll,
         error = "Could not create local core data folders: " + ec.message();
         return false;
     }
-    if (!std::filesystem::exists(core_dll)) {
-        error = "The bundled N64 core is missing. Keep the 'cores' folder beside SIDD64.exe.";
-        return false;
+    std::filesystem::path resolved_core_dll = core_dll;
+    if (!std::filesystem::exists(resolved_core_dll)) {
+        std::string extract_error;
+        if (!extract_embedded_core(resolved_core_dll, extract_error)) {
+            wchar_t temp_path[MAX_PATH]{};
+            const DWORD temp_length = GetTempPathW(MAX_PATH, temp_path);
+            if (temp_length > 0 && temp_length < MAX_PATH) {
+                const auto fallback = std::filesystem::path(temp_path) / L"SIDD64" /
+                    L"cores" / L"mupen64plus_next_libretro.dll";
+                std::string fallback_error;
+                if (extract_embedded_core(fallback, fallback_error))
+                    resolved_core_dll = fallback;
+                else
+                    extract_error += " Fallback extraction also failed: " + fallback_error;
+            }
+            if (!std::filesystem::exists(resolved_core_dll)) {
+                error = extract_error;
+                return false;
+            }
+        }
     }
 
-    module_ = LoadLibraryExW(core_dll.c_str(), nullptr,
+    module_ = LoadLibraryExW(resolved_core_dll.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!module_) {
         error = "Could not load the bundled Mupen64Plus-Next core (Windows error " +
                 std::to_string(GetLastError()) + ").";
         return false;
     }
-    core_path_utf8_ = to_utf8(core_dll);
+    core_path_utf8_ = to_utf8(resolved_core_dll);
     system_directory_utf8_ = to_utf8(system_directory);
     save_directory_utf8_ = to_utf8(save_directory);
     active_ = this;
