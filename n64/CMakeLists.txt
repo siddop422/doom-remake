@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(SIDD64 VERSION 0.1.0 LANGUAGES C CXX)
+project(SIDD64 VERSION 0.2.0 LANGUAGES C CXX)
 include(CTest)
 
 if(NOT WIN32)
