@@ -122,7 +122,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     {
         N64Core core;
         std::string core_error;
-        const auto core_path = executable_directory() / "cores" / "mupen64plus_next_libretro.dll";
+        auto core_path = executable_directory() / "cores" / "mupen64plus_next_libretro.dll";
+        if (!std::filesystem::exists(core_path))
+            core_path = data_dir / "cores" / "mupen64plus_next_libretro.dll";
         if (!core.load(core_path, data_dir / "system", data_dir / "saves", core_error))
             logger().error("N64 core unavailable: " + core_error);
 
