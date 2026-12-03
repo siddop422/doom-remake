@@ -20,7 +20,7 @@
 Requirements: Windows 10/11 x64, Visual Studio 2022 Build Tools with the C++ workload, CMake 3.25+, Git, and an internet connection for the first dependency fetch.
 
 ~~~powershell
-cmake -S n64 -B n64/build -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake -S n64 -B n64/build -A x64
 cmake --build n64/build --config Release --parallel
 ~~~
 
