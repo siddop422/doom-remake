@@ -75,7 +75,7 @@ RomLoadResult load_n64_image(const std::filesystem::path& path) {
             return result;
         }
         result.info.is_64dd_disk = true;
-        result.info.byte_order = "64DD disk image (.ndd)";
+        result.info.byte_order = "64DD disk image";
         result.info.title = path.stem().string();
         result.info.region = "Nintendo 64DD; user-supplied IPL may be required";
         result.normalized_bytes = std::move(disk);
