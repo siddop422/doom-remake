@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
         return 3;
     }
 
-    const auto root = std::filesystem::temp_directory_path() / "SIDD64-CoreSmoke";
+    const auto root = std::filesystem::path(argv[1]);
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     ec.clear();
@@ -26,7 +26,8 @@ int main(int argc, char** argv) {
     {
         sidd64::N64Core core;
         std::string error;
-        if (!core.load(std::filesystem::path(argv[1]), root / "system", root / "saves", error)) {
+        const auto embedded_path = root / "cores" / "mupen64plus_next_libretro.dll";
+        if (!core.load(embedded_path, root / "system", root / "saves", error)) {
             std::cerr << "Core load failed: " << error << "\n";
             result = 1;
         } else {
