@@ -369,7 +369,7 @@ int16_t RETRO_CALLCONV N64Core::input_state(unsigned port, unsigned device,
     }
     return 0;
 }
-intptr_t RETRO_CALLCONV N64Core::current_framebuffer() { return 0; }
+uintptr_t RETRO_CALLCONV N64Core::current_framebuffer() { return 0; }
 retro_proc_address_t RETRO_CALLCONV N64Core::get_proc_address(const char* name) {
     return reinterpret_cast<retro_proc_address_t>(SDL_GL_GetProcAddress(name));
 }
