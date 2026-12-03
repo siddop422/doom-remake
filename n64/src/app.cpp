@@ -1,12 +1,12 @@
 #include "app.hpp"
 #include "logger.hpp"
 #include <algorithm>
+#include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <iomanip>
 #include <iterator>
 #include <sstream>
-#include <windows.h>
-#include <shellapi.h>
 #include <imgui.h>
 namespace sidd64 {
 namespace {
