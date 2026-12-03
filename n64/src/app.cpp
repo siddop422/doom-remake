@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iterator>
 #include <sstream>
+#include <fstream>
 #include <imgui.h>
 namespace sidd64 {
 namespace {
@@ -34,9 +35,15 @@ void unavailable_feature(const char* name, const char* detail) {
 
 App::App(SDL_Window* window, Settings& settings, N64Core& core,
          std::filesystem::path settings_path)
-    : window_(window), core_(core), settings_(settings), settings_path_(std::move(settings_path)) {}
+    : window_(window), core_(core), settings_(settings), settings_path_(std::move(settings_path)) {
+    core_.set_audio_gain(static_cast<float>(settings_.audio_volume_percent) / 100.0f);
+    for (const auto& [key, value] : settings_.core_options)
+        core_.set_core_option(key, value);
+}
 
 void App::save_settings() {
+    for (const auto& option : core_.core_options())
+        settings_.core_options[option.key] = option.value;
     if (settings_.save(settings_path_)) {
         notice_ = "Settings saved.";
         logger().info("Settings saved.");
@@ -150,6 +157,11 @@ void App::draw_home() {
     ImGui::EndChild();
     ImGui::Columns(1);
     ImGui::Spacing();
+    ImGui::Text("64DD firmware");
+    ImGui::SameLine();
+    ImGui::TextColored(core_.has_64dd_firmware() ? ImVec4(0.34f, 0.83f, 0.58f, 1.0f) : ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+        "%s", core_.has_64dd_firmware() ? "IPL.n64 found" : "Optional — not installed");
+    ImGui::TextDisabled("Only .ndd disk images need a matching user-supplied IPL. Cartridge ROMs do not.");
     ImGui::Text("Recent activity");
     ImGui::BeginChild("recent_activity", ImVec2(0, 110), true);
     ImGui::TextWrapped("%s", notice_.c_str());
@@ -162,6 +174,18 @@ void App::draw_home() {
 
 void App::draw_library() {
     section_title("Game library", "Launch your own N64 cartridge dumps and 64DD disk images. No ROMs or firmware are bundled.");
+    ImGui::TextDisabled("64DD IPL status:");
+    ImGui::SameLine();
+    ImGui::TextColored(core_.has_64dd_firmware() ? ImVec4(0.34f, 0.83f, 0.58f, 1.0f) : ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+        "%s", core_.has_64dd_firmware() ? "Found" : "Not installed (optional)");
+    if (ImGui::Button("Open firmware folder", ImVec2(175, 30))) {
+        std::error_code ec;
+        std::filesystem::create_directories(core_.firmware_path().parent_path(), ec);
+        ShellExecuteW(nullptr, L"open", core_.firmware_path().parent_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Needed for .ndd only");
+    ImGui::Spacing();
     if (ImGui::Button("Add image", ImVec2(130, 34))) open_rom_dialog();
     ImGui::SameLine();
     ImGui::BeginDisabled(selected_rom_.empty() || !core_.available());
@@ -202,55 +226,88 @@ void App::draw_library() {
 }
 
 void App::draw_graphics() {
-    section_title("Graphics", "The bundled Mupen64Plus-Next core currently uses its OpenGL hardware-rendering path.");
-    ImGui::Text("Active core renderer");
-    ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.98f, 1.0f), "OpenGL 3.3 Core / GLideN64");
-    ImGui::TextDisabled("The core also includes Angrylion and ParaLLEl-RDP components; alternate renderer switching is not exposed in this first integration.");
-    ImGui::Spacing();
+    section_title("Graphics", "The current host renderer is OpenGL 3.3 / GLideN64. Unsupported renderer switches are not shown.");
+    ImGui::Text("Active host renderer: OpenGL 3.3 Core");
+    ImGui::TextDisabled("Other RDP rendering paths are not connected to this host build.");
     ImGui::Separator();
-    ImGui::Text("Display");
-    ImGui::TextDisabled("VSync controls the host OpenGL swap interval. It does not change N64 hardware timing.");
-    ImGui::Spacing();
-    ImGui::Spacing();
+    static const char* sizes[] = {"960 x 600", "1024 x 640", "1152 x 700", "1200 x 720", "1280 x 720", "1366 x 768"};
+    static const int widths[] = {960, 1024, 1152, 1200, 1280, 1366};
+    static const int heights[] = {600, 640, 700, 720, 720, 768};
+    int selected = 2;
+    for (int i = 0; i < 6; ++i)
+        if (settings_.window_width == widths[i] && settings_.window_height == heights[i]) selected = i;
+    if (ImGui::Combo("Window size", &selected, sizes, IM_ARRAYSIZE(sizes))) {
+        settings_.window_width = widths[selected];
+        settings_.window_height = heights[selected];
+        SDL_SetWindowSize(window_, widths[selected], heights[selected]);
+    }
     ImGui::Checkbox("VSync", &settings_.vsync);
+    SDL_GL_SetSwapInterval(settings_.vsync ? 1 : 0);
     ImGui::Checkbox("Show performance overlay", &settings_.show_performance);
-    ImGui::Checkbox("Low-power UI mode", &settings_.low_power_mode);
+    ImGui::Checkbox("Low-power idle mode", &settings_.low_power_mode);
     if (ImGui::Button("Save graphics settings")) save_settings();
 }
 
 void App::draw_audio() {
-    section_title("Audio", "N64 audio samples are sent to the selected Windows playback device through an SDL audio stream.");
-    ImGui::Text("Audio output: default Windows playback device");
-    ImGui::TextDisabled("The core reports its native sample rate. SDL converts the stream to the active device format.");
+    section_title("Audio", "Audio is sent to the current Windows default playback device. Volume is applied to the SDL output stream.");
+    ImGui::Text("Output device: Windows default playback device");
+    ImGui::TextDisabled("Output-device selection and latency controls are not exposed yet.");
+    int volume = settings_.audio_volume_percent;
+    if (ImGui::SliderInt("Volume", &volume, 0, 150, "%d%%")) {
+        settings_.audio_volume_percent = volume;
+        core_.set_audio_gain(static_cast<float>(volume) / 100.0f);
+    }
+    if (ImGui::Button("Save audio settings")) save_settings();
 }
 void App::draw_controllers() {
-    section_title("Controllers", "Keyboard input is connected to Libretro's four N64 controller ports. Gamepad remapping is a follow-up.");
-    ImGui::Text("Player 1 keyboard layout");
-    ImGui::BulletText("Left stick: W A S D");
+    section_title("Controllers", "Four N64 controller ports are exposed. SDL gamepads are detected and assigned in connection order.");
+    ImGui::Text("Connected gamepads: %d / 4", core_.connected_gamepads());
+    ImGui::Separator();
+    ImGui::Text("Player 1 keyboard fallback");
+    ImGui::BulletText("Analog stick: W A S D");
     ImGui::BulletText("D-pad: Arrow keys");
     ImGui::BulletText("A / B: C / Z");
-    ImGui::BulletText("C-buttons: I J K L");
+    ImGui::BulletText("C-button directions: I J K L");
     ImGui::BulletText("Z trigger: Right Shift");
     ImGui::BulletText("L / R: Q / E");
     ImGui::BulletText("Start: Enter");
-    ImGui::TextDisabled("The N64 core exposes four controller ports; this first host mapping currently drives Player 1 from the keyboard.");
+    ImGui::Separator();
+    ImGui::TextDisabled("Players 2–4 require SDL-compatible gamepads. Custom remapping and saved controller profiles are not implemented yet.");
 }
 void App::draw_saves() {
-    section_title("Saves & states", "Mupen64Plus-Next writes cartridge save data into the local SIDD64 save folder.");
+    section_title("Saves & states", "Cartridge saves are handled by the core. Quick save/load states are available in the in-game overlay.");
     ImGui::Text("Local saves folder");
     ImGui::TextWrapped("%s", (data_directory() / "saves").string().c_str());
-    ImGui::TextDisabled("The core supports save states, rewind and cheats through Libretro. Dedicated SIDD64 controls and state-slot management are not connected yet.");
-    unavailable_feature("Save state manager", "UI integration pending");
-    unavailable_feature("Rewind controls", "UI integration pending");
-    unavailable_feature("Cheat editor", "UI integration pending");
+    ImGui::Text("Save states folder");
+    ImGui::TextWrapped("%s", (data_directory() / "saves" / "states").string().c_str());
+    ImGui::TextDisabled("State files record cartridge CRCs so a state cannot silently be loaded into a different game.");
+    ImGui::TextDisabled("Rewind is not enabled in this release; its memory cost has not been profiled.");
 }
 void App::draw_tools() {
-    section_title("Tools & debugger", "The N64 execution core is live. Advanced debugger panels will be connected separately.");
+    section_title("Core options", "These values are supplied by Mupen64Plus-Next. Only options exposed by the active core are shown.");
     ImGui::Text("Core version: %s", core_.version().c_str());
-    ImGui::TextDisabled("No online services or telemetry are used by the bundled core.");
-    unavailable_feature("CPU / RSP / RDP debugger", "Dedicated viewer not connected");
-    unavailable_feature("Cheat editor", "Libretro cheat API UI pending");
-    unavailable_feature("Frame advance and trace", "Debugger UI pending");
+    if (core_.core_options().empty()) {
+        ImGui::TextDisabled("The core has not published any legacy Libretro options.");
+    } else {
+        for (const auto& option : core_.core_options()) {
+            std::vector<const char*> values;
+            values.reserve(option.values.size());
+            int selected = 0;
+            for (std::size_t i = 0; i < option.values.size(); ++i) {
+                values.push_back(option.values[i].c_str());
+                if (option.values[i] == option.value) selected = static_cast<int>(i);
+            }
+            if (!values.empty() && ImGui::Combo(option.description.c_str(), &selected, values.data(), static_cast<int>(values.size()))) {
+                const auto& value = option.values[static_cast<std::size_t>(selected)];
+                if (core_.set_core_option(option.key, value)) {
+                    settings_.core_options[option.key] = value;
+                    save_settings();
+                }
+            }
+        }
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("CPU/RSP/RDP debugger panels and frame-advance tracing are not implemented in this release.");
 }
 void App::draw_logs() {
     section_title("Logs & diagnostics", "Local-only diagnostics. No telemetry is uploaded.");
@@ -258,6 +315,17 @@ void App::draw_logs() {
     ImGui::Text("Log file");
     ImGui::TextWrapped("%s", log_path.string().c_str());
     ImGui::TextDisabled("Unhandled Windows exceptions write a .dmp file when minidump support is enabled.");
+    if (ImGui::Button("Copy diagnostic report", ImVec2(190, 32))) {
+        std::ifstream input(log_path, std::ios::binary);
+        std::string report((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        report += "\nSIDD64 version: 0.3.0\nCore: " + core_.version();
+        report += "\nFirmware path: " + core_.firmware_path().string();
+        report += "\n64DD IPL present: " + std::string(core_.has_64dd_firmware() ? "yes" : "no");
+        report += "\nGamepads connected: " + std::to_string(core_.connected_gamepads());
+        SDL_SetClipboardText(report.c_str());
+        notice_ = "Diagnostic report copied to clipboard.";
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Open data folder", ImVec2(150, 32))) {
         const auto folder = log_path.parent_path();
         ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -273,7 +341,7 @@ void App::draw_logs() {
 void App::draw_about() {
     section_title("About SIDD64", "A native Windows N64 emulator with a bundled Libretro-compatible emulation core.");
     ImGui::Text("Project: SIDD64");
-    ImGui::Text("Version: 0.2.0 core integration");
+    ImGui::Text("Version: 0.3.0 integrated N64 core");
     ImGui::Text("Frontend: C++20 + Dear ImGui + SDL3");
     ImGui::Text("Core: %s", core_.version().c_str());
     ImGui::Text("Runtime: core embedded in EXE; offline");
@@ -289,7 +357,7 @@ void App::draw_about() {
     ImGui::Spacing();
     ImGui::TextWrapped("Games, disks, saves and 64DD IPL firmware are not bundled. The emulator and core are embedded in the standalone executable, so games can be launched offline after the first local extraction.");
     ImGui::Spacing();
-    ImGui::TextDisabled("Created by Sidd with AI-assisted development. Not affiliated with Nintendo.");
+    ImGui::TextDisabled("Created by Sidd. Not affiliated with Nintendo.");
 }
 
 void App::play_selected() {
@@ -311,7 +379,7 @@ void App::play_selected() {
 
 void App::draw_play() {
     ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.68f);
+    ImGui::SetNextWindowBgAlpha(0.82f);
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavFocus;
     ImGui::Begin("SIDD64 in-game controls", nullptr, flags);
@@ -323,7 +391,36 @@ void App::draw_play() {
         core_.stop_game();
         page_ = Page::Home;
     }
+    if (settings_.show_performance)
+        ImGui::Text("Core: %.1f FPS | Frame: %.2f ms | Pads: %d", core_.fps(), core_.frame_time_ms(), core_.connected_gamepads());
     ImGui::TextDisabled("WASD: stick   Arrows: D-pad   Z/X/C: buttons   IJKL: C-buttons   Enter: Start");
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(90);
+    ImGui::InputInt("State slot", &state_slot_);
+    state_slot_ = std::clamp(state_slot_, 1, 10);
+    ImGui::SameLine();
+    if (ImGui::Button("Save state")) {
+        if (core_.save_state(static_cast<unsigned>(state_slot_), state_message_)) notice_ = "State saved.";
+        else last_error_ = state_message_;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load state")) {
+        if (core_.load_state(static_cast<unsigned>(state_slot_), state_message_)) notice_ = "State loaded.";
+        else last_error_ = state_message_;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset")) core_.reset_game();
+    ImGui::SetNextItemWidth(240);
+    ImGui::InputText("Cheat code", cheat_code_.data(), cheat_code_.size());
+    ImGui::SameLine();
+    if (ImGui::Button("Set cheat") && cheat_code_[0] != '\0') {
+        core_.set_cheat(0, true, cheat_code_.data());
+        state_message_ = "Sent cheat code to the core's first cheat slot.";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear cheats")) core_.clear_cheats();
+    if (!state_message_.empty()) ImGui::TextWrapped("%s", state_message_.c_str());
+    if (!last_error_.empty()) ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.38f, 1.0f), "%s", last_error_.c_str());
     ImGui::End();
 }
 

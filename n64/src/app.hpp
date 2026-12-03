@@ -3,6 +3,7 @@
 #include "settings.hpp"
 #include "n64_core.hpp"
 #include <SDL3/SDL.h>
+#include <array>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -37,5 +38,8 @@ private:
     std::filesystem::path selected_rom_;
     std::string notice_ = "SIDD64 is ready. Select a cartridge image and press Play.";
     std::string last_error_;
+    std::string state_message_;
+    int state_slot_ = 1;
+    std::array<char, 512> cheat_code_{};
 };
 } // namespace sidd64

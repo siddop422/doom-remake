@@ -47,6 +47,17 @@ bool Settings::load(const std::filesystem::path& path) {
         else if (key == "ui_scale_percent") {
             try { ui_scale_percent = std::clamp(std::stoi(value), 75, 150); }
             catch (...) { ui_scale_percent = 100; }
+        } else if (key == "audio_volume_percent") {
+            try { audio_volume_percent = std::clamp(std::stoi(value), 0, 150); }
+            catch (...) { audio_volume_percent = 80; }
+        } else if (key == "window_width") {
+            try { window_width = std::clamp(std::stoi(value), 800, 1600); }
+            catch (...) { window_width = 1152; }
+        } else if (key == "window_height") {
+            try { window_height = std::clamp(std::stoi(value), 520, 1000); }
+            catch (...) { window_height = 700; }
+        } else if (key.rfind("core_option.", 0) == 0) {
+            core_options[key.substr(12)] = value;
         } else if (key == "last_rom") last_rom = path_from_utf8(value);
     }
     return true;
@@ -64,7 +75,12 @@ bool Settings::save(const std::filesystem::path& path) const {
            << "show_performance=" << (show_performance ? "true" : "false") << '\n'
            << "confirm_exit=" << (confirm_exit ? "true" : "false") << '\n'
            << "ui_scale_percent=" << ui_scale_percent << '\n'
+           << "audio_volume_percent=" << audio_volume_percent << '\n'
+           << "window_width=" << window_width << '\n'
+           << "window_height=" << window_height << '\n'
            << "last_rom=" << path_to_utf8(last_rom) << '\n';
+    for (const auto& [key, value] : core_options)
+        output << "core_option." << key << '=' << value << '\n';
     return output.good();
 }
 std::filesystem::path executable_directory() {

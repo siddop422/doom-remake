@@ -65,7 +65,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::filesystem::create_directories(data_dir / "logs", ec);
     logger().open(data_dir / "logs" / "sidd64.log");
     install_crash_handler(data_dir / "crash-reports");
-    logger().info("Starting SIDD64 0.2.0 with integrated N64 core.");
+    logger().info("Starting SIDD64 0.3.0 with integrated N64 core.");
     logger().info(std::filesystem::exists(executable_directory() / "portable.flag")
         ? "Portable mode enabled." : "Per-user data mode enabled.");
 
@@ -73,7 +73,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto settings_path = data_dir / "settings.ini";
     settings.load(settings_path);
 
-    SDL_SetAppMetadata("SIDD64", "0.2.0", "com.sidd.sidd64");
+    SDL_SetAppMetadata("SIDD64", "0.3.0", "com.sidd.sidd64");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         logger().error(std::string("SDL initialization failed: ") + SDL_GetError());
         MessageBoxA(nullptr, SDL_GetError(), "SIDD64 startup error", MB_ICONERROR | MB_OK);
@@ -86,14 +86,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     SDL_Window* window = SDL_CreateWindow(
-        "SIDD64 — Nintendo 64 Emulator", 1280, 800,
+        "SIDD64 — Nintendo 64 Emulator", settings.window_width, settings.window_height,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_OPENGL);
     if (!window) {
         logger().error(std::string("Window creation failed: ") + SDL_GetError());
         SDL_Quit();
         return 1;
     }
-    SDL_SetWindowMinimumSize(window, 900, 600);
+    SDL_SetWindowMinimumSize(window, 800, 520);
 
     SDL_GLContext gl_context = SDL_GL_CreateContext(window);
     if (!gl_context || !SDL_GL_MakeCurrent(window, gl_context)) {
