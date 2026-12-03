@@ -1,13 +1,15 @@
 #include "app.hpp"
 #include "crash_handler_win.hpp"
 #include "logger.hpp"
+#include "n64_core.hpp"
 #include "settings.hpp"
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
-#include <backends/imgui_impl_sdlrenderer3.h>
+#include <backends/imgui_impl_opengl3.h>
 #include <windows.h>
-#include <iterator>
+#include <filesystem>
 
 namespace {
 void apply_style() {
@@ -46,13 +48,13 @@ void apply_style() {
     c[ImGuiCol_Text] = ImVec4(0.91f, 0.93f, 0.96f, 1.0f);
     c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.55f, 0.63f, 1.0f);
 }
-SDL_Renderer* create_renderer(SDL_Window* window, const std::string& requested) {
-    if (requested != "auto") {
-        if (auto* renderer = SDL_CreateRenderer(window, requested.c_str())) return renderer;
-        sidd64::logger().warning("Requested SDL renderer unavailable; falling back to automatic. " +
-                                 std::string(SDL_GetError()));
-    }
-    return SDL_CreateRenderer(window, nullptr);
+bool init_opengl() {
+    return SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) &&
+           SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3) &&
+           SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE) &&
+           SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1) &&
+           SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24) &&
+           SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 } // namespace
 
@@ -63,7 +65,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::filesystem::create_directories(data_dir / "logs", ec);
     logger().open(data_dir / "logs" / "sidd64.log");
     install_crash_handler(data_dir / "crash-reports");
-    logger().info("Starting SIDD64 0.1.0 frontend.");
+    logger().info("Starting SIDD64 0.2.0 with integrated N64 core.");
     logger().info(std::filesystem::exists(executable_directory() / "portable.flag")
         ? "Portable mode enabled." : "Per-user data mode enabled.");
 
@@ -71,69 +73,101 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto settings_path = data_dir / "settings.ini";
     settings.load(settings_path);
 
-    SDL_SetAppMetadata("SIDD64", "0.1.0", "com.sidd.sidd64");
+    SDL_SetAppMetadata("SIDD64", "0.2.0", "com.sidd.sidd64");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         logger().error(std::string("SDL initialization failed: ") + SDL_GetError());
         MessageBoxA(nullptr, SDL_GetError(), "SIDD64 startup error", MB_ICONERROR | MB_OK);
         return 1;
     }
+    if (!init_opengl()) {
+        logger().error(std::string("OpenGL attribute setup failed: ") + SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+
     SDL_Window* window = SDL_CreateWindow(
         "SIDD64 — Nintendo 64 Emulator", 1280, 800,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_OPENGL);
     if (!window) {
         logger().error(std::string("Window creation failed: ") + SDL_GetError());
         SDL_Quit();
         return 1;
     }
     SDL_SetWindowMinimumSize(window, 900, 600);
-    SDL_Renderer* renderer = create_renderer(window, settings.output_renderer);
-    if (!renderer) {
-        logger().error(std::string("Renderer creation failed: ") + SDL_GetError());
+
+    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
+    if (!gl_context || !SDL_GL_MakeCurrent(window, gl_context)) {
+        logger().error(std::string("OpenGL context creation failed: ") + SDL_GetError());
+        if (gl_context) SDL_GL_DestroyContext(gl_context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
-    SDL_SetRenderVSync(renderer, settings.vsync ? 1 : 0);
+    SDL_GL_SetSwapInterval(settings.vsync ? 1 : 0);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     apply_style();
-    if (!ImGui_ImplSDL3_InitForSDLRenderer(window, renderer) ||
-        !ImGui_ImplSDLRenderer3_Init(renderer)) {
-        logger().error("Dear ImGui SDL3 backend initialization failed.");
+    if (!ImGui_ImplSDL3_InitForOpenGL(window, gl_context) ||
+        !ImGui_ImplOpenGL3_Init("#version 330 core")) {
+        logger().error("Dear ImGui SDL3/OpenGL backend initialization failed.");
         ImGui::DestroyContext();
-        SDL_DestroyRenderer(renderer);
+        SDL_GL_DestroyContext(gl_context);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
 
-    App app(window, renderer, settings, settings_path);
-    bool running = true;
-    while (running) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-                running = false;
+    {
+        N64Core core;
+        std::string core_error;
+        const auto core_path = executable_directory() / "cores" / "mupen64plus_next_libretro.dll";
+        if (!core.load(core_path, data_dir / "system", data_dir / "saves", core_error))
+            logger().error("N64 core unavailable: " + core_error);
+
+        App app(window, settings, core, settings_path);
+        bool running = true;
+        while (running) {
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+                if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                    running = false;
+            }
+
+            if (core.game_loaded()) {
+                core.run_frame();
+            } else {
+                int drawable_w = 0;
+                int drawable_h = 0;
+                SDL_GetWindowSizeInPixels(window, &drawable_w, &drawable_h);
+                glViewport(0, 0, drawable_w, drawable_h);
+                glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            }
+
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL3_NewFrame();
+            ImGui::NewFrame();
+            app.draw();
+            ImGui::Render();
+
+            int drawable_w = 0;
+            int drawable_h = 0;
+            SDL_GetWindowSizeInPixels(window, &drawable_w, &drawable_h);
+            glViewport(0, 0, drawable_w, drawable_h);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            SDL_GL_SwapWindow(window);
         }
-        ImGui_ImplSDLRenderer3_NewFrame();
-        ImGui_ImplSDL3_NewFrame();
-        ImGui::NewFrame();
-        app.draw();
-        ImGui::Render();
-        SDL_SetRenderDrawColor(renderer, 14, 17, 23, 255);
-        SDL_RenderClear(renderer);
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
-        SDL_RenderPresent(renderer);
+        settings.save(settings_path);
+        core.stop_game();
     }
 
-    settings.save(settings_path);
-    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
-    SDL_DestroyRenderer(renderer);
+    SDL_GL_DestroyContext(gl_context);
     SDL_DestroyWindow(window);
     SDL_Quit();
     logger().info("SIDD64 exited normally.");
