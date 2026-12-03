@@ -16,7 +16,7 @@ Installed copies store settings, saves, logs and firmware under `%LOCALAPPDATA%\
 
 - Mupen64Plus-Next is embedded in the executable as a Windows resource.
 - The core is extracted to a local cache on first launch and reused on later launches.
-- The host uses OpenGL 3.3 core-profile hardware rendering and SDL3 audio.
+- The host uses OpenGL 3.3 core-profile hardware rendering and SDL3 audio when an audio device is available. Missing audio output does not block the video frontend from starting.
 - No telemetry, ROM downloads, firmware downloads or online services are used during play.
 - The build workflow fetches the official Windows x64 core at build time; the resulting release is self-contained.
 

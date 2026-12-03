@@ -74,11 +74,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     settings.load(settings_path);
 
     SDL_SetAppMetadata("SIDD64", "0.3.0", "com.sidd.sidd64");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
-        logger().error(std::string("SDL initialization failed: ") + SDL_GetError());
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        logger().error(std::string("SDL video initialization failed: ") + SDL_GetError());
         MessageBoxA(nullptr, SDL_GetError(), "SIDD64 startup error", MB_ICONERROR | MB_OK);
         return 1;
     }
+    // Audio and gamepad devices are optional. A missing/headless audio endpoint
+    // must not prevent the video frontend from starting or ROMs from booting.
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+        logger().warning(std::string("Audio subsystem unavailable; games will run muted: ") + SDL_GetError());
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+        logger().warning(std::string("Gamepad subsystem unavailable; keyboard input remains available: ") + SDL_GetError());
     if (!init_opengl()) {
         logger().error(std::string("OpenGL attribute setup failed: ") + SDL_GetError());
         SDL_Quit();

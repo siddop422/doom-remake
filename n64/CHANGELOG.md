@@ -11,6 +11,7 @@
 - Add audio volume control, window-size presets, VSync application and performance telemetry.
 - Add a basic in-game cheat-code submission/clear action.
 - Add diagnostic-report clipboard copying.
+- Treat audio and gamepad subsystem initialization as optional so headless or device-less Windows environments can still start the video frontend; surface unavailable devices in local logs.
 - Add a compressed per-user Windows installer and smoke-test the portable package, installer launch and uninstall.
 
 Known limitations remain documented in README.md and CORE_PLAN.md. Rewind, custom controller profiles, full cheat management, debugger, frame advance, netplay and non-OpenGL host rendering are not included.
