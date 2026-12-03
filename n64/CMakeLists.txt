@@ -36,9 +36,12 @@ FetchContent_Declare(
   GIT_TAG v1.91.9
   GIT_SHALLOW TRUE
 )
-FetchContent_GetProperties(imgui)
-if(NOT imgui_POPULATED)
-  FetchContent_Populate(imgui)
+# Dear ImGui has no project-level build target; MakeAvailable fetches the
+# source tree without introducing a second application or image-asset pipeline.
+FetchContent_MakeAvailable(imgui)
+
+if(NOT EXISTS "${imgui_SOURCE_DIR}/imgui.cpp")
+  message(FATAL_ERROR "Dear ImGui source checkout is incomplete.")
 endif()
 
 add_library(sidd64_imgui STATIC
