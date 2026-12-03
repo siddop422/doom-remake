@@ -65,6 +65,7 @@ private:
     std::string game_path_utf8_;
     std::string game_title_;
     std::string version_ = "not loaded";
+    double fps_ = 60.0;
     std::unordered_map<std::string, std::string> core_options_;
 
 #define SIDD64_RETRO_FN(name) decltype(&name) name##_ = nullptr
