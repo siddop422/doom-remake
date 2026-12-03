@@ -59,7 +59,7 @@ target_include_directories(sidd64_imgui PUBLIC
 target_link_libraries(sidd64_imgui PUBLIC SDL3::SDL3)
 target_compile_definitions(sidd64_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
 
-add_executable(sidd64
+add_executable(sidd64 WIN32
   src/main.cpp
   src/app.cpp
   src/rom_file.cpp
