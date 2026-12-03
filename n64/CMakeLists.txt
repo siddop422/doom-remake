@@ -45,16 +45,16 @@ if(NOT EXISTS "${imgui_SOURCE_DIR}/imgui.cpp")
 endif()
 
 add_library(sidd64_imgui STATIC
-  \${imgui_SOURCE_DIR}/imgui.cpp
-  \${imgui_SOURCE_DIR}/imgui_draw.cpp
-  \${imgui_SOURCE_DIR}/imgui_tables.cpp
-  \${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  \${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  \${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
 )
 target_include_directories(sidd64_imgui PUBLIC
-  \${imgui_SOURCE_DIR}
-  \${imgui_SOURCE_DIR}/backends
+  ${imgui_SOURCE_DIR}
+  ${imgui_SOURCE_DIR}/backends
 )
 target_link_libraries(sidd64_imgui PUBLIC SDL3::SDL3)
 target_compile_definitions(sidd64_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
@@ -71,8 +71,8 @@ target_include_directories(sidd64 PRIVATE src)
 target_link_libraries(sidd64 PRIVATE SDL3::SDL3 sidd64_imgui comdlg32 dbghelp shell32)
 target_compile_definitions(sidd64 PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-  SIDD64_VERSION="\${PROJECT_VERSION}"
-  $<$<BOOL:\${SIDD64_ENABLE_MINIDUMPS}>:SIDD64_ENABLE_MINIDUMPS>
+  SIDD64_VERSION="${PROJECT_VERSION}"
+  $<$<BOOL:${SIDD64_ENABLE_MINIDUMPS}>:SIDD64_ENABLE_MINIDUMPS>
 )
 if(MSVC)
   target_compile_options(sidd64 PRIVATE /W4 /permissive- /EHsc /O2 /Gy /Gw)
@@ -82,7 +82,7 @@ endif()
 
 set_target_properties(sidd64 PROPERTIES
   OUTPUT_NAME "SIDD64"
-  RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/out"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"
 )
 install(TARGETS sidd64 RUNTIME DESTINATION .)
 install(FILES README.md CORE_PLAN.md DESTINATION docs)
