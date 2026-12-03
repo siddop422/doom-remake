@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "logger.hpp"
+#include "n64_core.hpp"
 #include <algorithm>
 #include <windows.h>
 #include <commdlg.h>
@@ -31,9 +32,9 @@ void unavailable_feature(const char* name, const char* detail) {
 }
 } // namespace
 
-App::App(SDL_Window* window, SDL_Renderer* renderer, Settings& settings,
+App::App(SDL_Window* window, Settings& settings, N64Core& core,
          std::filesystem::path settings_path)
-    : window_(window), renderer_(renderer), settings_(settings), settings_path_(std::move(settings_path)) {}
+    : window_(window), core_(core), settings_(settings), settings_path_(std::move(settings_path)) {}
 
 void App::save_settings() {
     if (settings_.save(settings_path_)) {
@@ -48,7 +49,7 @@ void App::save_settings() {
 void App::open_rom_dialog() {
     wchar_t file_name[32768]{};
     const wchar_t filter[] =
-        L"Nintendo 64 images (*.z64;*.n64;*.v64;*.ndd)\0*.z64;*.n64;*.v64;*.ndd\0"
+        L"Nintendo 64 images (*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1;*.rom)\0*.z64;*.v64;*.n64;*.ndd;*.bin;*.u1;*.rom\0"
         L"All files (*.*)\0*.*\0\0";
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
@@ -71,13 +72,14 @@ void App::open_rom_dialog() {
     library_.erase(std::remove_if(library_.begin(), library_.end(),
         [&](const RomInfo& item) { return item.path == loaded.info.path; }), library_.end());
     library_.insert(library_.begin(), loaded.info);
+    selected_rom_ = path;
     settings_.last_rom = path;
     save_settings();
     if (loaded.info.is_64dd_disk) {
-        notice_ = "64DD disk image recognized. A compatible IPL/cartridge and the N64 core are still required.";
+        notice_ = "64DD disk image loaded into the library. A user-supplied 64DD IPL may be required to boot it.";
         logger().info("64DD disk image recognized: " + path.string());
     } else {
-        notice_ = "N64 header validated and byte order normalized. Game execution is unavailable until the core is integrated.";
+        notice_ = "N64 cartridge validated. Press Play selected to start emulation.";
         logger().info("N64 image validated: " + loaded.info.title + " (" + loaded.info.byte_order + ")");
     }
     last_error_.clear();
@@ -113,18 +115,22 @@ void App::draw_sidebar() {
 }
 
 void App::draw_home() {
-    section_title("Overview", "Your N64 library and system status in one place.");
+    section_title("Overview", "Your games, emulation core and local saves in one place.");
     ImGui::BeginChild("hero", ImVec2(0, 144), true);
     ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.98f, 1.0f), "SIDD64");
     ImGui::SameLine();
     ImGui::TextDisabled("DEVELOPMENT BUILD");
     ImGui::Spacing();
-    ImGui::Text("Native Windows frontend foundation");
-    ImGui::TextWrapped("The interface, portable settings, ROM header validation and crash logging are active. The actual N64 CPU/RSP/RDP/audio core is not connected in this milestone, so validated images cannot be played yet.");
+    ImGui::Text("Native Windows N64 emulator");
+    ImGui::TextWrapped("Mupen64Plus-Next is loaded as a local Libretro core. Cartridge emulation, OpenGL video, audio and keyboard input run inside SIDD64; no network connection is used during play.");
     ImGui::Spacing();
     if (ImGui::Button("Open N64 image", ImVec2(160, 34))) open_rom_dialog();
     ImGui::SameLine();
-    if (ImGui::Button("View core plan", ImVec2(140, 34))) page_ = Page::About;
+    ImGui::BeginDisabled(selected_rom_.empty() || !core_.available());
+    if (ImGui::Button("Play selected", ImVec2(140, 34))) play_selected();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("View core info", ImVec2(140, 34))) page_ = Page::About;
     ImGui::EndChild();
 
     ImGui::Spacing();
@@ -134,12 +140,13 @@ void App::draw_home() {
     ImGui::EndChild();
     ImGui::NextColumn();
     ImGui::BeginChild("stat_frontend", ImVec2(0, 76), true);
-    ImGui::TextDisabled("FRONTEND"); ImGui::Text("Ready");
+    ImGui::TextDisabled("CORE"); ImGui::Text(core_.available() ? "Mupen64Plus-Next" : "Missing DLL");
     ImGui::EndChild();
     ImGui::NextColumn();
     ImGui::BeginChild("stat_core", ImVec2(0, 76), true);
-    ImGui::TextDisabled("N64 CORE");
-    ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "Pending");
+    ImGui::TextDisabled("EMULATION");
+    ImGui::TextColored(core_.available() ? ImVec4(0.34f, 0.83f, 0.58f, 1.0f) : ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+                       core_.available() ? "Ready" : "Core missing");
     ImGui::EndChild();
     ImGui::Columns(1);
     ImGui::Spacing();
@@ -154,13 +161,17 @@ void App::draw_home() {
 }
 
 void App::draw_library() {
-    section_title("Game library", "Add your own cartridge dumps or 64DD disk images. Nothing copyrighted is bundled.");
+    section_title("Game library", "Launch your own N64 cartridge dumps and 64DD disk images. No ROMs or firmware are bundled.");
     if (ImGui::Button("Add image", ImVec2(130, 34))) open_rom_dialog();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(selected_rom_.empty() || !core_.available());
+    if (ImGui::Button("Play selected", ImVec2(140, 34))) play_selected();
+    ImGui::EndDisabled();
     ImGui::Spacing();
     if (library_.empty()) {
         ImGui::BeginChild("empty_library", ImVec2(0, 150), true);
         ImGui::Text("Your library is empty.");
-        ImGui::TextDisabled("Cartridge byte orders: .z64, .v64 and .n64. 64DD disk images: .ndd.");
+        ImGui::TextDisabled("Supported cartridge formats: .z64, .v64, .n64, .bin, .u1 and .rom. 64DD disk images: .ndd.");
         ImGui::EndChild();
         return;
     }
@@ -175,7 +186,10 @@ void App::draw_library() {
         ImGui::TableHeadersRow();
         for (const auto& item : library_) {
             ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(item.title.c_str());
+            ImGui::TableSetColumnIndex(0);
+            if (ImGui::Selectable(item.title.c_str(), selected_rom_ == item.path,
+                                  ImGuiSelectableFlags_SpanAllColumns))
+                selected_rom_ = item.path;
             ImGui::TableSetColumnIndex(1); ImGui::TextUnformatted(item.region.c_str());
             ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(format_bytes(item.file_size).c_str());
             ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(item.byte_order.c_str());
@@ -184,32 +198,19 @@ void App::draw_library() {
         ImGui::EndTable();
     }
     ImGui::Spacing();
-    ImGui::TextDisabled("Files are validated only. Launching is disabled until a real N64 core is integrated.");
+    ImGui::TextDisabled("Select a title, then press Play selected. All emulation and save data stays on this PC.");
 }
 
 void App::draw_graphics() {
-    section_title("Graphics", "Choose the desktop presentation driver and prepare per-game renderer profiles.");
-    ImGui::Text("Desktop output backend");
-    ImGui::SetNextItemWidth(280);
-    if (ImGui::BeginCombo("##output_backend", settings_.output_renderer.c_str())) {
-        if (ImGui::Selectable("auto", settings_.output_renderer == "auto")) settings_.output_renderer = "auto";
-        const int count = SDL_GetNumRenderDrivers();
-        for (int i = 0; i < count; ++i) {
-            const char* name = SDL_GetRenderDriver(i);
-            if (name && ImGui::Selectable(name, settings_.output_renderer == name)) settings_.output_renderer = name;
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::TextDisabled("Restart the app to recreate the SDL presentation renderer.");
+    section_title("Graphics", "The bundled Mupen64Plus-Next core currently uses its OpenGL hardware-rendering path.");
+    ImGui::Text("Active core renderer");
+    ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.98f, 1.0f), "OpenGL 3.3 Core / GLideN64");
+    ImGui::TextDisabled("The core also includes Angrylion and ParaLLEl-RDP components; alternate renderer switching is not exposed in this first integration.");
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::Text("Planned N64 rendering paths");
-    unavailable_feature("Vulkan RDP acceleration", "Core integration pending");
-    unavailable_feature("OpenGL presentation", "Available when SDL build exposes it");
-    unavailable_feature("Direct3D 11 presentation", "Available when SDL build exposes it");
-    unavailable_feature("Software output", "Available when SDL build exposes it");
+    ImGui::Text("Display");
+    ImGui::TextDisabled("VSync controls the host OpenGL swap interval. It does not change N64 hardware timing.");
     ImGui::Spacing();
-    ImGui::TextWrapped("Desktop presentation APIs are not interchangeable with N64 RDP emulation. The core must emulate the RDP; the frontend presents its output.");
     ImGui::Spacing();
     ImGui::Checkbox("VSync", &settings_.vsync);
     ImGui::Checkbox("Show performance overlay", &settings_.show_performance);
@@ -218,37 +219,38 @@ void App::draw_graphics() {
 }
 
 void App::draw_audio() {
-    section_title("Audio", "Audio device selection, latency and N64 AI/DAC settings will connect to the core.");
-    unavailable_feature("Audio device selector", "Core/audio pipeline pending");
-    unavailable_feature("Latency and buffer size", "Core/audio pipeline pending");
-    unavailable_feature("Volume and mute", "Core/audio pipeline pending");
-    unavailable_feature("Audio sync / resampling", "Core/audio pipeline pending");
-    ImGui::TextDisabled("No audio is generated by this frontend-only milestone.");
+    section_title("Audio", "N64 audio samples are sent to the selected Windows playback device through an SDL audio stream.");
+    ImGui::Text("Audio output: default Windows playback device");
+    ImGui::TextDisabled("The core reports its native sample rate. SDL converts the stream to the active device format.");
 }
 void App::draw_controllers() {
-    section_title("Controllers", "Four-player input layout with keyboard and gamepad mapping.");
-    unavailable_feature("Player 1 mapping", "Input bridge pending");
-    unavailable_feature("Player 2 mapping", "Input bridge pending");
-    unavailable_feature("Player 3 mapping", "Input bridge pending");
-    unavailable_feature("Player 4 mapping", "Input bridge pending");
-    unavailable_feature("Controller pak / rumble", "Peripheral emulation pending");
+    section_title("Controllers", "Keyboard input is connected to Libretro's four N64 controller ports. Gamepad remapping is a follow-up.");
+    ImGui::Text("Player 1 keyboard layout");
+    ImGui::BulletText("Left stick: W A S D");
+    ImGui::BulletText("D-pad: Arrow keys");
+    ImGui::BulletText("A / B: C / Z");
+    ImGui::BulletText("C-buttons: I J K L");
+    ImGui::BulletText("Z trigger: Right Shift");
+    ImGui::BulletText("L / R: Q / E");
+    ImGui::BulletText("Start: Enter");
+    ImGui::TextDisabled("The N64 core exposes four controller ports; this first host mapping currently drives Player 1 from the keyboard.");
 }
 void App::draw_saves() {
-    section_title("Saves & states", "Battery saves, snapshots and rewind must be serialized by the emulation core.");
-    unavailable_feature("Save state slots", "Core serialization pending");
-    unavailable_feature("Load state", "Core serialization pending");
-    unavailable_feature("Rewind buffer", "Deterministic snapshots pending");
-    unavailable_feature("Auto-save and backups", "Save manager pending");
-    unavailable_feature("EEPROM / SRAM / FlashRAM / Controller Pak", "Save-device emulation pending");
+    section_title("Saves & states", "Mupen64Plus-Next writes cartridge save data into the local SIDD64 save folder.");
+    ImGui::Text("Local saves folder");
+    ImGui::TextWrapped("%s", (data_directory() / "saves").string().c_str());
+    ImGui::TextDisabled("The core supports save states, rewind and cheats through Libretro. Dedicated SIDD64 controls and state-slot management are not connected yet.");
+    unavailable_feature("Save state manager", "UI integration pending");
+    unavailable_feature("Rewind controls", "UI integration pending");
+    unavailable_feature("Cheat editor", "UI integration pending");
 }
 void App::draw_tools() {
-    section_title("Tools & debugger", "Diagnostics designed to attach to CPU, RSP, RDP and device state.");
-    unavailable_feature("CPU register viewer", "N64 CPU integration pending");
-    unavailable_feature("RSP / RDP inspector", "Core integration pending");
-    unavailable_feature("Memory viewer and breakpoints", "Debugger API pending");
-    unavailable_feature("Frame advance and trace", "Scheduler/debug API pending");
-    unavailable_feature("Cheats and achievements", "Game identity + core hooks pending");
-    unavailable_feature("Netplay and input recording", "Deterministic synchronization pending");
+    section_title("Tools & debugger", "The N64 execution core is live. Advanced debugger panels will be connected separately.");
+    ImGui::Text("Core version: %s", core_.version().c_str());
+    ImGui::TextDisabled("No online services or telemetry are used by the bundled core.");
+    unavailable_feature("CPU / RSP / RDP debugger", "Dedicated viewer not connected");
+    unavailable_feature("Cheat editor", "Libretro cheat API UI pending");
+    unavailable_feature("Frame advance and trace", "Debugger UI pending");
 }
 void App::draw_logs() {
     section_title("Logs & diagnostics", "Local-only diagnostics. No telemetry is uploaded.");
@@ -269,26 +271,67 @@ void App::draw_logs() {
     }
 }
 void App::draw_about() {
-    section_title("About SIDD64", "A compact, native N64 emulator project with a custom frontend.");
+    section_title("About SIDD64", "A native Windows N64 emulator with a bundled Libretro-compatible emulation core.");
     ImGui::Text("Project: SIDD64");
-    ImGui::Text("Version: 0.1.0 frontend milestone");
+    ImGui::Text("Version: 0.2.0 core integration");
     ImGui::Text("Frontend: C++20 + Dear ImGui + SDL3");
-    ImGui::Text("Target: Windows 10/11 x64");
-    ImGui::Text("Core: not yet integrated");
+    ImGui::Text("Core: %s", core_.version().c_str());
+    ImGui::Text("Runtime: bundled local DLL; no runtime internet access");
+    ImGui::Text("Video: OpenGL 3.3 hardware renderer");
+    ImGui::Text("Audio: SDL3 audio stream");
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::Text("Core integration direction");
-    ImGui::BulletText("Evaluate the ares Nintendo 64 subsystem as the primary core foundation.");
-    ImGui::BulletText("Keep a host interface for Vulkan, OpenGL, Direct3D 11 and software output.");
-    ImGui::BulletText("Keep desktop presentation APIs separate from emulated RDP implementations.");
-    ImGui::BulletText("Add 64DD only with disk, IPL and pairing tests.");
+    ImGui::Text("Bundled emulation engine");
+    ImGui::BulletText("Mupen64Plus-Next (Libretro API), GPL-2.0-or-later upstream licensing.");
+    ImGui::BulletText("N64 CPU, RSP, RDP plugins, timing and audio emulation supplied by the core.");
+    ImGui::BulletText("64DD .ndd loading is exposed; a matching user-supplied IPL may be required.");
+    ImGui::BulletText("Common cartridge byte orders .z64, .v64 and .n64 are normalized before loading.");
     ImGui::Spacing();
-    ImGui::TextWrapped("The 20 MiB extracted-size target is a measured release gate. ROMs, disks, saves, logs, crash dumps, shader caches and texture packs are external data, not bundled.");
+    ImGui::TextWrapped("Games, disks, saves and 64DD IPL firmware are not bundled. The emulator, its core DLL and runtime dependencies are included in the portable package so games can be launched offline.");
     ImGui::Spacing();
     ImGui::TextDisabled("Created by Sidd with AI-assisted development. Not affiliated with Nintendo.");
 }
 
+void App::play_selected() {
+    if (selected_rom_.empty()) return;
+    auto image = load_n64_image(selected_rom_);
+    if (!image.ok) {
+        last_error_ = image.error;
+        return;
+    }
+    std::string error;
+    if (!core_.start_game(image, error)) {
+        last_error_ = error;
+        notice_ = "Could not start the selected game.";
+        return;
+    }
+    last_error_.clear();
+    notice_ = "Now playing: " + core_.game_title();
+}
+
+void App::draw_play() {
+    ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.68f);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavFocus;
+    ImGui::Begin("SIDD64 in-game controls", nullptr, flags);
+    ImGui::TextColored(ImVec4(0.35f, 0.80f, 0.98f, 1.0f), "SIDD64");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(core_.game_title().c_str());
+    ImGui::SameLine();
+    if (ImGui::Button("Close game")) {
+        core_.stop_game();
+        page_ = Page::Home;
+    }
+    ImGui::TextDisabled("WASD: stick   Arrows: D-pad   Z/X/C: buttons   IJKL: C-buttons   Enter: Start");
+    ImGui::End();
+}
+
 void App::draw() {
+    if (core_.game_loaded()) {
+        draw_play();
+        return;
+    }
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
