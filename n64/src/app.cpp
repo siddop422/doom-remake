@@ -276,7 +276,7 @@ void App::draw_about() {
     ImGui::Text("Version: 0.2.0 core integration");
     ImGui::Text("Frontend: C++20 + Dear ImGui + SDL3");
     ImGui::Text("Core: %s", core_.version().c_str());
-    ImGui::Text("Runtime: bundled local DLL; no runtime internet access");
+    ImGui::Text("Runtime: core embedded in EXE; offline");
     ImGui::Text("Video: OpenGL 3.3 hardware renderer");
     ImGui::Text("Audio: SDL3 audio stream");
     ImGui::Spacing();
@@ -287,7 +287,7 @@ void App::draw_about() {
     ImGui::BulletText("64DD .ndd loading is exposed; a matching user-supplied IPL may be required.");
     ImGui::BulletText("Common cartridge byte orders .z64, .v64 and .n64 are normalized before loading.");
     ImGui::Spacing();
-    ImGui::TextWrapped("Games, disks, saves and 64DD IPL firmware are not bundled. The emulator, its core DLL and runtime dependencies are included in the portable package so games can be launched offline.");
+    ImGui::TextWrapped("Games, disks, saves and 64DD IPL firmware are not bundled. The emulator and core are embedded in the standalone executable, so games can be launched offline after the first local extraction.");
     ImGui::Spacing();
     ImGui::TextDisabled("Created by Sidd with AI-assisted development. Not affiliated with Nintendo.");
 }
