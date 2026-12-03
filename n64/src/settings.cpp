@@ -19,6 +19,14 @@ std::wstring module_path() {
     buffer.resize(length);
     return buffer;
 }
+std::filesystem::path path_from_utf8(const std::string& value) {
+    const auto* first = reinterpret_cast<const char8_t*>(value.data());
+    return std::filesystem::path(std::u8string(first, first + value.size()));
+}
+std::string path_to_utf8(const std::filesystem::path& value) {
+    const auto encoded = value.u8string();
+    return std::string(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+}
 } // namespace
 bool Settings::load(const std::filesystem::path& path) {
     std::ifstream input(path);
@@ -39,7 +47,7 @@ bool Settings::load(const std::filesystem::path& path) {
         else if (key == "ui_scale_percent") {
             try { ui_scale_percent = std::clamp(std::stoi(value), 75, 150); }
             catch (...) { ui_scale_percent = 100; }
-        } else if (key == "last_rom") last_rom = std::filesystem::u8path(value);
+        } else if (key == "last_rom") last_rom = path_from_utf8(value);
     }
     return true;
 }
@@ -56,7 +64,7 @@ bool Settings::save(const std::filesystem::path& path) const {
            << "show_performance=" << (show_performance ? "true" : "false") << '\n'
            << "confirm_exit=" << (confirm_exit ? "true" : "false") << '\n'
            << "ui_scale_percent=" << ui_scale_percent << '\n'
-           << "last_rom=" << last_rom.string() << '\n';
+           << "last_rom=" << path_to_utf8(last_rom) << '\n';
     return output.good();
 }
 std::filesystem::path executable_directory() {
