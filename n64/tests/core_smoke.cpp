@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(root, ec);
     ec.clear();
     std::filesystem::create_directories(root, ec);
-    logger().open(root / "smoke.log");
+    sidd64::logger().open(root / "smoke.log");
 
     int result = 0;
     {
