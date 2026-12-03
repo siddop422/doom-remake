@@ -1,6 +1,7 @@
 #pragma once
 #include "rom_file.hpp"
 #include "settings.hpp"
+#include "n64_core.hpp"
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <string>
@@ -8,7 +9,7 @@
 namespace sidd64 {
 class App {
 public:
-    App(SDL_Window* window, SDL_Renderer* renderer, Settings& settings,
+    App(SDL_Window* window, Settings& settings, N64Core& core,
         std::filesystem::path settings_path);
     void draw();
 private:
@@ -23,15 +24,18 @@ private:
     void draw_tools();
     void draw_logs();
     void draw_about();
+    void draw_play();
+    void play_selected();
     void open_rom_dialog();
     void save_settings();
     SDL_Window* window_ = nullptr;
-    SDL_Renderer* renderer_ = nullptr;
+    N64Core& core_;
     Settings& settings_;
     std::filesystem::path settings_path_;
     Page page_ = Page::Home;
     std::vector<RomInfo> library_;
-    std::string notice_ = "Frontend initialized. The N64 core has not been connected yet.";
+    std::filesystem::path selected_rom_;
+    std::string notice_ = "SIDD64 is ready. Select a cartridge image and press Play.";
     std::string last_error_;
 };
 } // namespace sidd64
